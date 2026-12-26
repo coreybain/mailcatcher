@@ -1,0 +1,133 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		300000000000000000000001 /* Mailcatcher.app */ = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mailcatcher.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		300000000000000000000002 /* Mailcatcher */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Mailcatcher;
+			sourceTree = "<group>";
+		};
+		300000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				300000000000000000000002 /* Mailcatcher */,
+                30000000000000000000000F /* App.xcconfig */,
+				300000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		300000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (300000000000000000000001 /* Mailcatcher.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		300000000000000000000005 /* Mailcatcher */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 300000000000000000000006;
+			buildPhases = (
+				300000000000000000000008 /* Sources */,
+				300000000000000000000009 /* Frameworks */,
+				30000000000000000000000A /* Resources */,
+				30000000000000000000000B /* Embed listener */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (300000000000000000000002 /* Mailcatcher */);
+			name = Mailcatcher;
+			productName = Mailcatcher;
+			productReference = 300000000000000000000001 /* Mailcatcher.app */;
+			productType = "com.apple.product-type.application";
+		};
+		300000000000000000000007 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; };
+			buildConfigurationList = 30000000000000000000000C;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 300000000000000000000003;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 300000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (300000000000000000000005 /* Mailcatcher */);
+		};
+		300000000000000000000008 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		300000000000000000000009 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		30000000000000000000000A = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		30000000000000000000000B /* Embed listener */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Embed listener";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/mcatch");
+			platformFilters = (macos, );
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/embed-listener.sh\"\n";
+		};
+		30000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = auto;
+				SWIFT_VERSION = 6.0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+			};
+			name = Debug;
+		};
+		30000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = auto;
+				SWIFT_VERSION = 6.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+			};
+			name = Release;
+		};
+		30000000000000000000000F = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = App.xcconfig;
+			sourceTree = "<group>";
+		};
+		300000000000000000000010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 30000000000000000000000F;
+			buildSettings = {};
+			name = Debug;
+		};
+		300000000000000000000011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 30000000000000000000000F;
+			buildSettings = {};
+			name = Release;
+		};
+		30000000000000000000000C = {
+			isa = XCConfigurationList;
+			buildConfigurations = (30000000000000000000000D, 30000000000000000000000E);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		300000000000000000000006 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (300000000000000000000010, 300000000000000000000011);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 300000000000000000000007 /* Project object */;
+}

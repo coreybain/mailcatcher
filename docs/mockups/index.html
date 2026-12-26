@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mailcatcher mockups</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px var(--font-sans,system-ui);color-scheme:light dark;color:var(--foreground,CanvasText)}
+main{max-width:1200px;margin:auto}
+#picker{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--border,rgba(148,150,166,.25));margin-bottom:14px;flex-wrap:wrap}
+#picker button{appearance:none;border:none;background:none;color:inherit;min-height:44px;padding:8px 13px 10px;margin:0;font:inherit;cursor:pointer;border-bottom:2px solid transparent;opacity:.72}
+#picker button[aria-pressed=true]{opacity:1;font-weight:620;border-color:var(--ring,#588ef4)}
+#picker button:hover{opacity:1}
+#picker button:focus-visible{outline:2px solid var(--ring,#508df8);outline-offset:-2px;border-radius:6px}
+#picker button[aria-controls=inspect]{margin-left:auto;opacity:1}
+#picker .warnings{font-size:12px;font-weight:620;color:light-dark(#864300,#ffca7a);background:light-dark(#fff2db,#412e14);padding:3px 8px;border-radius:10px;margin-left:4px}
+#inspect iframe{height:900px}
+#service iframe{height:720px}
+@media(max-width:600px){
+  #picker button[aria-controls=inspect]{width:100%;text-align:left}
+  #picker .warnings{float:right}
+}
+img{display:block;margin:auto;max-width:100%;height:auto;border-radius:var(--radius,10px)}
+iframe{display:block;width:100%;border:none;height:560px}
+@media(max-width:520px){#picker button{padding-inline:9px}#picker{gap:0}iframe{height:640px}}
+.phone-controls{display:none}
+@media(max-width:600px){
+.phone-controls{display:flex;gap:6px;justify-content:center;margin:0 0 12px}
+.phone-controls button{font:inherit;font-weight:550;border:0;border-radius:24px;padding:9px 16px;background:none;color:inherit;cursor:pointer;min-height:40px}
+.phone-controls button[aria-pressed=true]{background:var(--foreground,CanvasText);color:var(--background,Canvas)}
+.pair{overflow:hidden;border-radius:var(--radius,10px)}
+.pair img{width:200%;max-width:none}
+.right img{transform:translateX(-50%)}
+}
+#mac{overflow:auto}
+#mac button{display:block;appearance:none;background:none;border:0;padding:0;cursor:zoom-in;width:100%}
+#mac button[aria-pressed="true"]{min-width:1487px;cursor:zoom-out}
+#mac button:focus-visible{outline:3px solid var(--ring,#508df8);outline-offset:-3px}
+</style>
+</head>
+<body>
+<main>
+<nav id="picker" aria-label="View a mockup">
+<button aria-pressed="true" aria-controls="mac">Mac</button>
+<button aria-pressed="false" aria-controls="iphone">iPhone</button>
+<button aria-pressed="false" aria-controls="android">Android</button>
+<button aria-pressed="false" aria-controls="service">Service</button>
+<button aria-pressed="false" aria-controls="inspect">Message inspector <span class="warnings">2 warnings</span></button>
+</nav>
+<div id="mac"><button aria-label="Zoom Mac mockup" aria-pressed="false"><img src="mac.png" width="1487" height="1058" alt="Mac inbox with project and workstation filters. The selected booking confirmation came from Linux 01 during Run 42."></button></div>
+<div id="iphone" hidden>
+<div class="phone-controls" role="group" aria-label="iPhone screen">
+<button aria-pressed="true">Inbox</button>
+<button aria-pressed="false">Email</button>
+</div>
+<div class="pair"><img src="iphone.png" width="1254" height="1254" alt="iPhone inbox and the opened Hinterland booking confirmation with quick access to copy the reference."></div>
+</div>
+<div id="android" hidden>
+<div class="phone-controls" role="group" aria-label="Android screen">
+<button aria-pressed="true">Email</button>
+<button aria-pressed="false">Link preview</button>
+</div>
+<div class="pair"><img src="android.png" width="1254" height="1254" alt="Android message and link sheet showing the original localhost address and a mapped preview on Linux 01."></div>
+</div>
+<div id="service" hidden><iframe title="Headless listener and agent tools" src="terminal.html"></iframe></div>
+<div id="inspect" hidden><iframe title="Checks, developer details and analytics for the booking email" src="inspector.html"></iframe></div>
+</main>
+<script>
+const tabs = [...document.querySelectorAll('#picker button')];
+const inspector = document.querySelector('#inspect iframe');
+window.addEventListener('message',event=>{
+  if(event.source!==inspector.contentWindow) return;
+  const height=event.data?.inspectorHeight;
+  if(Number.isFinite(height) && height>0 && height<6000) inspector.style.height=Math.ceil(height)+'px';
+});
+function showMockup(id) {
+  for (const tab of tabs) {
+    const panel = document.getElementById(tab.getAttribute('aria-controls'));
+    tab.setAttribute('aria-pressed',String(panel.id===id));
+    panel.hidden = panel.id!==id;
+  }
+}
+for (const tab of tabs) tab.onclick = () => showMockup(tab.getAttribute('aria-controls'));
+if (tabs.some(t => '#'+t.getAttribute('aria-controls')===location.hash)) showMockup(location.hash.slice(1));
+for (const controls of document.querySelectorAll('.phone-controls')){
+  const [left,right]=controls.querySelectorAll('button');
+  for (const button of [left,right]) button.onclick=()=>{
+    left.setAttribute('aria-pressed',String(left===button));
+    right.setAttribute('aria-pressed',String(right===button));
+    controls.nextElementSibling.classList.toggle('right',button===right);
+  };
+}
+const zoom = document.querySelector('#mac button');
+zoom.onclick = () => zoom.setAttribute('aria-pressed',String(zoom.getAttribute('aria-pressed') !== 'true'));
+</script>
+</body>
+</html>

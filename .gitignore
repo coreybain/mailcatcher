@@ -1,0 +1,26 @@
+/build/
+/dist/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+.gradle/
+local.properties
+__pycache__/
+*.pyc
+owner.token
+store.key
+inbox.db
+# Only the Webbuildr integration key belongs on the relay. Keep provider keys in Webbuildr.
+*.p8
+*.pem
+webbuildr.json
+*-service-account.json
+*-adminsdk-*.json
+google-services.json
+# Keep local QA reports and machine-specific settings out of source archives.
+/design-qa.md
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.provisionprofile

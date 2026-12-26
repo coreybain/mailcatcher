@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mailcatcher | Headless service</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,CanvasText);font:14px var(--font-sans,system-ui);color-scheme:light dark}
+main{max-width:890px;margin:auto}
+nav{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 12px}
+button{font:inherit;cursor:pointer;color:inherit;background:none;border:0;min-height:40px;padding:7px 13px;border-radius:24px;font-weight:520}
+button:hover{background:var(--secondary,rgba(132,146,180,.12))}
+button[aria-pressed=true]{background:var(--foreground,CanvasText);color:var(--background,Canvas)}
+button:focus-visible{outline:3px solid var(--ring,#689ffe);outline-offset:1px}
+section{overflow:hidden;border-radius:16px;color:#eaf1fe;background:#101929;box-shadow:inset 0 0 0 1px #939ebe33}
+header{display:flex;align-items:center;justify-content:center;position:relative;height:42px;background:#1d293d;color:#d0d9e8;font-size:13px;letter-spacing:.01em;font-weight:550}
+header::before{position:absolute;left:15px;width:11px;height:11px;border-radius:50%;background:#ff655b;box-shadow:18px 0 #ffc044,36px 0 #35c758;content:""}
+article{padding:21px 22px 24px;min-height:335px;font:14px/1.64 var(--font-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-variant-ligatures:none;overflow-wrap:anywhere}
+p{margin:0}p+p,dl+p,div+p{margin-top:15px}b{color:#8abaff;font-weight:600}i{font-style:normal;color:#83e4b0}em{font-style:normal;color:#ffc078}span,dt{color:#a5b6d0}dl{display:grid;grid-template-columns:11ch 1fr;margin:8px 0 0;gap:0 1ch}dd{margin:0;min-width:0}code{font:inherit}strong{color:#fbfcff;font-weight:650}
+.command{padding-left:2ch;text-indent:-2ch}.command::before{content:"❯ ";color:#88e4b5}
+.cursor::after{content:"";display:inline-block;vertical-align:-.15em;width:.62em;height:1.13em;background:#a4caff}
+footer{display:flex;align-items:center;justify-content:space-between;color:#b8c7dc;background:#172235;padding:10px 20px;gap:8px;font:12px var(--font-mono,ui-monospace,monospace)}
+@media(max-width:520px){article{padding:16px 13px;font-size:12.5px;min-height:385px}nav{gap:2px}button{font-size:13px;padding:6px 8px}footer{font-size:11px;padding:10px 13px}dl{grid-template-columns:9ch 1fr}header{font-size:12px}header::before{width:9px;height:9px;box-shadow:14px 0 #ffc044,28px 0 #35c758}}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="Service mockups">
+<button aria-pressed="true" aria-controls="live">Listening</button>
+<button aria-pressed="false" aria-controls="pair">Add workstation</button>
+<button aria-pressed="false" aria-controls="run">CLI</button>
+<button aria-pressed="false" aria-controls="mcp">MCP</button>
+<button aria-pressed="false" aria-controls="inspect">Inspect</button>
+<button aria-pressed="false" aria-controls="variants">Tags &amp; A/B</button>
+<button aria-pressed="false" aria-controls="offline">Offline</button>
+</nav>
+<section aria-label="Example terminal session">
+<header>linux-01 &nbsp; · &nbsp; ~/hinterland</header>
+<div aria-live="polite">
+<article id="live">
+<p class="command">mcatch status</p>
+<dl><dt>Service</dt><dd><i>● Running</i> <span>· Linux 01</span></dd>
+<dt>Startup</dt><dd>Automatic at boot</dd>
+<dt>SMTP</dt><dd>127.0.0.1:1025</dd>
+<dt>Relay</dt><dd>Connected <span>· All mail synced</span></dd></dl>
+<p class="command">mcatch tail --project hinterland</p>
+<dl><dt>09:16:28</dt><dd><span>Manual</span> &nbsp; Trip reminder</dd>
+<dt>09:32:10</dt><dd><b>Run 42</b> &nbsp; Your receipt</dd>
+<dt>09:41:02</dt><dd><b>Run 42</b> &nbsp; Your cabin is booked</dd>
+<dt>09:41:03</dt><dd><i>2 assertions passed</i> · <em>2 warnings</em></dd>
+<dt>09:41:07</dt><dd><b>Run 42</b> &nbsp; Alex, your stay is confirmed</dd></dl>
+<p class="cursor"></p>
+</article>
+<article id="pair" hidden>
+<p class="command">mcatch service install --name "Linux 01"</p>
+<p><strong>Approve this workstation</strong><br>Open Mailcatcher on your Mac or phone.<br>Choose Add workstation and confirm both words.</p>
+<p><em>cedar &nbsp; lake</em> &nbsp; <span>Expires in 2 minutes</span></p>
+<p><i>✓ Approved on MacBook</i><br>Linux 01 can upload its own mail.<br>Starts automatically at boot.<br>Listening on 127.0.0.1:1025</p>
+<p class="command cursor"></p>
+</article>
+<article id="run" hidden>
+<p class="command">mcatch run --project hinterland --name checkout -- sh</p>
+<p><b>Run 42</b> &nbsp; <span>Private to this test</span><br>Started a shell with SMTP settings for this run.</p>
+<p class="command">./test-checkout</p>
+<p class="command">mcatch wait --subject "Your cabin is booked" --json</p>
+<p>{<b>"run"</b>:42, <b>"message"</b>:"m82", <b>"matched"</b>:<i>true</i>}</p>
+<p class="command">mcatch check m82 --contains HL-2841 --links 1</p>
+<div><i>✓</i> Booking reference found<br><i>✓</i> One link present &nbsp; <span>0 requests sent</span></div>
+<p class="command cursor"></p>
+</article>
+<article id="mcp" hidden>
+<p><strong>Mailcatcher MCP</strong> &nbsp; <span>Agent transcript</span></p>
+<p><b>start_run</b>({project: "hinterland", name: "checkout"})</p>
+<div><i>↳</i> Run 42 · local SMTP settings assigned</div>
+<p><span>The test sends a booking email using those settings.</span></p>
+<p><b>wait_for_mail</b>({run: 42, subject: "Your cabin is booked"})</p>
+<div><i>↳</i> m82 · Run 42 · Linux 01</div>
+<p><b>check_mail</b>({run: 42, id: "m82", contains: "HL-2841", links: 1})</p>
+<div><i>↳ Passed</i> · 2 assertions · No links opened</div>
+<p><b>inspect_mail</b>({run: 42, id: "m82"})</p>
+<div><em>↳ 2 warnings</em> · link.localhost, mime.no_plain_text</div>
+</article>
+<article id="variants" hidden>
+<p class="command">mcatch wait --run 42 --experiment cabin-confirmation --tag checkout --tag variant-b --json</p>
+<div>{<b>"run"</b>:42, <b>"message"</b>:"m83", <b>"matched"</b>:<i>true</i>}</div>
+<p class="command">mcatch check m83 --run 42 --contains HL-2841 --links 1 --require-text --https-only</p>
+<div><i>✓ 4 assertions passed</i> · No links opened</div>
+<p><strong>MCP</strong> &nbsp; <span>Same test on both variants</span></p>
+<p><b>compare_mail</b>({run: 42, experiment: "cabin-confirmation", variants: ["variant-a", "variant-b"], checks: {contains: "HL-2841", links: 1, plainText: true, httpsOnly: true}})</p>
+<div><em>↳ A · m82 · 2/4</em> · Missing text and HTTPS<br><i>↳ B · m83 · 4/4</i> · All passed</div>
+</article>
+<article id="inspect" hidden>
+<p class="command">mcatch inspect m82 --run 42</p>
+<dl><dt>Message</dt><dd>45.2 KB · SMTP 34 ms</dd>
+<dt>Checks</dt><dd><i>6 passed</i> · <em>2 warnings</em> · 0 errors</dd>
+<dt>Unchecked</dt><dd>SPF · DKIM · DMARC</dd></dl>
+<p><em>link.localhost</em> &nbsp; <span>HTML · link 1</span><br>Use the target environment’s base URL.</p>
+<p><em>mime.no_plain_text</em> &nbsp; <span>MIME · body</span><br>Add a plain-text alternative.</p>
+<p class="command">mcatch inspect m82 --run 42 --fail-on warning</p>
+<div><em>Exit 1</em> · 2 warnings met the selected threshold.</div>
+<p class="command cursor"></p>
+</article>
+<article id="offline" hidden>
+<p class="command">mcatch status</p>
+<dl><dt>Service</dt><dd><i>● Running</i> <span>· Linux 01</span></dd>
+<dt>Startup</dt><dd>Automatic at boot</dd>
+<dt>SMTP</dt><dd>127.0.0.1:1025</dd>
+<dt>Relay</dt><dd><em>Offline</em> <span>· Retrying in 8s</span></dd>
+<dt>Last sync</dt><dd>09:41:08</dd></dl>
+<p><em>1 message waiting to sync</em></p>
+<dl><dt>09:48:20</dt><dd><b>Run 43</b> &nbsp; Booking cancelled</dd>
+<dt>09:48:21</dt><dd><i>2 assertions passed</i></dd></dl>
+<p>Paired devices will see this message after sync.</p>
+<p class="command cursor"></p>
+</article>
+</div>
+<footer><span>Mailcatcher</span><span>macOS / Linux &nbsp; · &nbsp; Mockup</span></footer>
+</section>
+</main>
+<script>
+const buttons = document.querySelectorAll('nav button');
+for(const button of buttons) button.addEventListener('click', () => {
+  for(const option of buttons){
+    option.setAttribute('aria-pressed', String(button===option));
+    document.getElementById(option.getAttribute('aria-controls')).hidden=button!==option;
+  }
+});
+</script>
+</body>
+</html>

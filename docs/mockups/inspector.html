@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mailcatcher | Message inspector</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --ink:var(--foreground,light-dark(#182236,#f2f5fb));
+  --sub:color-mix(in srgb,var(--ink) 20%,var(--muted-foreground,light-dark(#576479,#acb8cb)));
+  --paper:var(--card,light-dark(#fff,#19212f));
+  --line:var(--border,light-dark(#dde3ec,#354051));
+  --soft:color-mix(in srgb,var(--ink) 5%,var(--paper));
+  --blue:light-dark(#065ed6,#8abbff);
+  --leaf:light-dark(#087343,#65dca1);
+  --amber:light-dark(#9f5105,#ffc26c);
+  --mono:var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace);
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--ink);font-variant-numeric:tabular-nums}
+main{max-width:850px;margin:auto}
+button,select{font:inherit;color:inherit;cursor:pointer;border:none;background:none;padding:0}
+button:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid var(--ring,var(--blue));outline-offset:2px}
+button:hover,summary:hover{color:var(--blue)}
+h1,h2,p,figure,dl,dd{margin:0}h1{font-size:clamp(21px,4vw,26px);line-height:1.17;letter-spacing:-.035em;font-weight:700}
+h2{font-size:16px;letter-spacing:-.015em}
+code,pre{font:12.5px/1.5 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
+[hidden]{display:none!important}
+svg{width:18px;height:18px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+#drawings{position:absolute;width:0;height:0;overflow:hidden}
+.inspector{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:18px;overflow:hidden;--pad:22px}
+header{padding:18px var(--pad) 0;background:linear-gradient(165deg,color-mix(in srgb,var(--blue) 7%,var(--paper)),var(--paper) 68%)}
+.top,.row,.meta,.summary,.tab,.part,.source,.toggles,.rule,.filter,.data-name,footer{display:flex;align-items:center;gap:8px}
+.top,.row,footer{justify-content:space-between}
+.top{margin-bottom:16px;flex-wrap:wrap}
+.source{font-weight:630;font-size:13px;gap:7px}
+.source svg{width:21px;height:21px;color:var(--blue)}
+.source .sep{color:var(--sub);width:14px}
+.source span{color:var(--sub);font-weight:500}
+.toggles{border-radius:10px;gap:2px;background:color-mix(in srgb,var(--ink) 8%,var(--paper));padding:3px}
+.toggles button{padding:5px 11px;font-size:12.5px;font-weight:550;border-radius:8px;min-height:30px}
+.toggles button[aria-pressed=true]{background:var(--paper);box-shadow:0 1px 3px #0002;color:var(--ink)}
+.meta{margin-top:7px;font-size:13px;flex-wrap:wrap;gap:6px 12px;color:var(--sub)}
+.meta span,.pass,.warn,.grey,.data-name,.legend{display:inline-flex;align-items:center;gap:6px}
+.meta svg,.legend svg,footer svg{width:15px;height:15px}
+.meta .pass{margin-left:auto}
+.pass{color:var(--leaf)}
+.warn{color:var(--amber)}
+.grey,.muted,footer{color:var(--sub)}
+.tabs{display:flex;align-items:stretch;gap:23px;margin-top:13px}
+.tab{position:relative;min-height:46px;font-size:14px;font-weight:600;color:var(--sub);gap:6px}
+.tab[aria-pressed=true]{color:var(--blue)}
+.tab[aria-pressed=true]:after{position:absolute;content:"";background:currentColor;border-radius:3px;bottom:-1px;height:3px;left:0;right:0}
+#count{font-size:12px;border-radius:11px;color:var(--amber);background:color-mix(in srgb,var(--amber) 13%,var(--paper));padding:0 6px}
+.content{border-top:1px solid var(--line);padding:0 var(--pad)}
+.metrics{display:grid;grid-template-columns:1.08fr 1fr .8fr .65fr;gap:12px;padding:17px 0 15px;border-bottom:1px solid var(--line)}
+.metrics dd{font-size:20px;line-height:1.3;font-weight:630;letter-spacing:-.025em;margin-top:3px}
+.metrics dt{color:var(--sub);font-size:12px}
+.metrics dt svg{height:14px;width:14px}
+.unit{font-size:13px;letter-spacing:0;font-weight:500;color:var(--sub)}
+.summary{padding:18px 0 9px;justify-content:space-between;flex-wrap:wrap}
+.summary h2{font-size:17px}
+.summary p{color:var(--sub);font-size:12px}
+details{border-top:1px solid var(--line)}
+#findings>details:first-child{border-top:none}
+summary{display:flex;position:relative;gap:11px;align-items:center;min-height:48px;list-style:none;cursor:pointer;font-weight:570;padding:12px 0}
+summary::-webkit-details-marker{display:none}
+summary .disclosure{width:16px;height:16px;color:var(--sub);margin-left:auto}
+details[open] .disclosure{transform:rotate(90deg)}
+.explanation{margin:0 0 16px 29px;max-width:690px;line-height:1.5;color:var(--sub);font-size:13.5px}
+.explanation strong{font-weight:600;color:var(--ink)}
+.explanation p+p{margin-top:8px}
+pre{padding:11px 13px;margin:8px 0 10px;background:var(--soft);border-radius:9px;color:var(--ink)}
+.rule{padding:6px 0;align-items:flex-start}
+.rule svg{height:16px;width:16px;margin-top:2px}
+.legend{font-size:12px}
+.detail-group{padding:16px 0}
+.detail-group+.detail-group{border-top:1px solid var(--line)}
+.detail-group h2{margin-bottom:10px}
+.kv{display:grid;grid-template-columns:minmax(95px,26%) 1fr;gap:8px 12px;font-size:13px}
+.kv dt{color:var(--sub)}
+.kv dd{overflow-wrap:anywhere;min-width:0;font:12.5px/1.5 var(--mono)}
+.parts{height:11px;display:flex;gap:2px;overflow:hidden;border-radius:5px;margin:14px 0 10px}
+.parts>span{border-radius:2px}
+.part{font-size:13px;min-height:27px}
+.part i{height:9px;width:9px;border-radius:3px}
+.part b{margin-left:auto;font-weight:560}
+.subtext{font-size:12px;color:var(--sub);margin:8px 0 0}
+#history{padding:18px 0}
+.filter{justify-content:space-between;gap:10px;flex-wrap:wrap}
+.filter p{margin-top:3px}
+select{background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:7px 8px;font-size:13px}
+option{background:var(--paper)}
+.chart{display:grid;grid-template-columns:repeat(7,1fr);margin:19px 0 0;gap:3px}
+.bar{padding:6px 2px 8px;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:7px;border-radius:9px;font-size:12px;color:var(--sub);background:none;font-weight:500}
+.bar[aria-pressed=true]{background:color-mix(in srgb,var(--blue) 9%,var(--paper));color:var(--blue);font-weight:680}
+.bar:hover{background:var(--soft)}
+.bar i{display:block;width:55%;max-width:38px;background:color-mix(in srgb,var(--blue) 38%,var(--paper));border-radius:6px 6px 2px 2px;min-height:2px}
+.bar[aria-pressed=true] i{background:var(--blue)}
+.bar .column{display:flex;align-items:center;flex-direction:column;justify-content:end;width:100%;height:137px;gap:6px}
+.caption{color:var(--sub);font-size:12px;text-align:center;margin:7px 0 17px}
+#point{padding:14px 15px;border-radius:12px;background:var(--soft);line-height:1.55;font-size:13px}
+#point h2{font-size:15px;margin-bottom:4px}
+#point p+p{margin-top:5px}
+#history .totals{font-size:13px;margin-top:13px}
+#simulation{margin-top:13px;color:var(--blue);font-size:13px}
+footer{border-top:1px solid var(--line);padding:12px var(--pad);background:var(--soft);font-size:12px;flex-wrap:wrap}
+footer .legend{gap:5px}
+.tag-row,.tag-form,.tag-list,.tag-editor,.tag-filters{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0}
+.tag-row{margin-top:12px}
+.tag-row svg,.tag-editor svg,.tag-form svg,.tag-list svg{width:14px;height:14px}
+.tag-list button,.tag-editor button,.tag-filters button,.edit-tags,.tag-form button{display:inline-flex;align-items:center;gap:5px;justify-content:center;padding:5px 10px;border-radius:9px;font-size:13px;font-weight:540;min-height:30px;overflow-wrap:anywhere;max-width:100%}
+.tag-list button,.tag-editor button{color:var(--tag-ink,var(--blue));background:color-mix(in srgb,currentColor 10%,var(--paper))}
+.tag-list button:hover,.tag-editor button:hover,.tag-filters button:hover{box-shadow:inset 0 0 0 1px currentColor}
+.edit-tags{color:var(--blue)}
+.tag-form{margin-top:12px;gap:9px}
+.tag-form input{flex:1;min-width:90px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:inherit;padding:8px 11px;font:inherit}
+.tag-form input:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.tag-form button,.tag-filters button[aria-pressed=true]{background:#075fd5;color:white}
+.tag-form button{min-height:38px;padding-inline:15px}
+.tag-filters button{background:var(--soft)}
+.tag-editor{margin-top:12px}
+.tag-editor button{min-height:35px}
+.tag-result{border-top:1px solid var(--line);padding:12px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tag-result small{display:block;color:var(--sub);font-size:12px;margin-top:3px}
+.tag-result .subject{font-weight:620;text-align:left;display:flex;gap:7px;align-items:center}
+.tag-result .subject svg{height:14px;width:14px;color:var(--sub)}
+.tag-result .subject[aria-pressed=true]{color:var(--blue)}
+.tag-result .tag-list button{font-size:12px;min-height:27px}
+.tag-result:last-child{padding-bottom:0}
+.tag-status{font-size:13px;color:var(--sub);margin-top:8px;overflow-wrap:anywhere}
+.tag-status:empty{display:none}
+.tag-status[data-error=true]{color:light-dark(#a92c29,#ff9e98)}
+.tag-filters{margin:10px 0 13px}
+.tab-title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}
+.tab-title small{color:var(--sub);font-size:13px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;padding-top:17px}
+.variant .tag-list{justify-content:space-between;gap:3px}
+.variant small{color:var(--sub);font-size:12px}
+.variant h2{font-size:15px;line-height:1.3;margin:10px 0}
+.variant{display:flex;flex-direction:column}
+.email-sample{position:relative;margin-top:auto}
+.zoom-email{position:absolute;inset:0;cursor:zoom-in;width:100%;border-radius:11px}
+.variant.expanded{grid-column:1/-1}
+.expanded .zoom-email{cursor:zoom-out}
+.pair:has(.expanded) .variant:not(.expanded){display:none}
+.preview{display:block;border-radius:11px;overflow:hidden;aspect-ratio:803/622;container-type:inline-size;position:relative;background:#fff6e9;color:#0e213c;box-shadow:0 0 0 1px var(--line)}
+.preview img{position:absolute;width:185.18%;height:auto;top:-51.13%;left:-81.57%;max-width:none;pointer-events:none}
+.compact{padding:0;display:grid;align-content:center;text-align:center;background:#fff8ed}
+.compact .brand{font:600 5cqw Georgia,serif;display:flex;justify-content:center;align-items:center;gap:1.6cqw}
+.compact .brand svg{width:7cqw;height:7cqw}
+.compact h3{margin:6cqw 0 0;font:600 7.4cqw/1.12 Georgia,serif;letter-spacing:-.03em}
+.compact p{margin-top:3cqw;font-size:4cqw}
+.compact .ref{font-size:3.7cqw;margin-top:1cqw;color:#475567}
+.compact .stay{border-radius:1.7cqw;color:white;background:#0b3159;font:600 3.8cqw/1.1 var(--font-sans,system-ui);padding:3cqw 7cqw;margin:6cqw auto 0}
+.compact .signoff{font:italic 3.7cqw Georgia,serif;color:#524933;margin:4cqw 0 0}
+#compare .row{margin:17px 0 8px;flex-wrap:wrap}
+#compare label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px}
+#compare input{width:16px;height:16px;accent-color:var(--blue)}
+#compare table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:13px}
+#compare th,#compare td{padding:9px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;vertical-align:top}
+#compare th:first-child{width:26%;font-weight:470;padding-left:0;color:var(--sub)}
+#compare thead th{font-weight:630}
+#compare .tag-status{margin:10px 0 16px}
+#compare .muted{font-size:12.5px}
+.pair-error{padding:20px 0}
+.pair-error p{margin:10px 0;color:var(--sub)}
+.pair-error button,.go-compare{color:var(--blue);font-weight:560;display:inline-flex;align-items:center;gap:5px;min-height:34px}
+.ab-checks{padding:12px 0;font-size:13px}
+.ab-checks .row{margin:0!important}
+.ab-checks .row button{color:white;background:#075fd5;padding:8px 13px;border-radius:10px;font-weight:570}
+.ab-checks .rule{padding:4px 0}
+.ab-checks .rule svg{margin-top:1px}
+.ab-checks .result{border-radius:10px;background:var(--soft);padding:10px 13px;margin-top:10px}
+.ab-checks .result strong{display:block;margin-bottom:4px}
+.only-wide{display:inline}
+@media(max-width:550px){
+.inspector{--pad:15px;border-radius:15px}
+.top{margin-bottom:14px;gap:12px}
+.toggles{width:100%}.toggles button{flex:1;min-height:35px}
+.meta{font-size:12px;gap:7px 10px}
+.meta .pass{width:100%;margin-left:0}
+.tabs{gap:0;justify-content:space-between;margin-top:8px}
+.tab{font-size:13px;gap:4px}
+.tab svg{display:none}
+.only-wide{display:none}
+.tab{min-height:44px;font-size:12.5px}
+.pair{gap:10px;padding-top:12px}
+.variant h2{font-size:13px;min-height:2.6em}
+.variant .tag-list button{padding-inline:7px}
+#compare th,#compare td{font-size:12px;padding:8px 4px}
+#compare .row{gap:5px}
+.variant small{font-size:11px}
+.tag-form input{font-size:16px}
+.tag-editor button,.tag-filters button,.tag-list button,.edit-tags{min-height:36px}
+.metrics{grid-template-columns:repeat(2,1fr);gap:11px}
+.metrics dd{font-size:18px;margin-top:0}
+.explanation{margin-left:0}
+.summary{gap:4px}
+.summary h2{font-size:16px}
+.kv{grid-template-columns:1fr;gap:2px}
+.kv dd+dt{margin-top:5px}
+summary{gap:8px;font-size:13.5px}
+.chart{gap:1px}.bar{font-size:11px}
+#point .row{align-items:flex-start;flex-wrap:wrap}
+}
+</style>
+</head>
+<body>
+<svg id="drawings" aria-hidden="true"><!-- Lucide icons 0.468.0
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+<symbol id="mountain" viewBox="0 0 24 24">  <path d="m8 3 4 8 5-5 5 15H2L8 3z" /></symbol>
+<symbol id="chevron-right" viewBox="0 0 24 24">  <path d="m9 18 6-6-6-6" /></symbol>
+<symbol id="server" viewBox="0 0 24 24">  <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />  <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />  <line x1="6" x2="6.01" y1="6" y2="6" />  <line x1="6" x2="6.01" y1="18" y2="18" /></symbol>
+<symbol id="git-branch" viewBox="0 0 24 24">  <line x1="6" x2="6" y1="3" y2="15" />  <circle cx="18" cy="6" r="3" />  <circle cx="6" cy="18" r="3" />  <path d="M18 9a9 9 0 0 1-9 9" /></symbol>
+<symbol id="circle-check" viewBox="0 0 24 24">  <circle cx="12" cy="12" r="10" />  <path d="m9 12 2 2 4-4" /></symbol>
+<symbol id="list-checks" viewBox="0 0 24 24">  <path d="m3 17 2 2 4-4" />  <path d="m3 7 2 2 4-4" />  <path d="M13 6h8" />  <path d="M13 12h8" />  <path d="M13 18h8" /></symbol>
+<symbol id="file-code-2" viewBox="0 0 24 24">  <path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4" />  <path d="M14 2v4a2 2 0 0 0 2 2h4" />  <path d="m5 12-3 3 3 3" />  <path d="m9 18 3-3-3-3" /></symbol>
+<symbol id="chart-no-axes-column" viewBox="0 0 24 24">  <line x1="18" x2="18" y1="20" y2="10" />  <line x1="12" x2="12" y1="20" y2="4" />  <line x1="6" x2="6" y1="20" y2="14" /></symbol>
+<symbol id="hard-drive" viewBox="0 0 24 24">  <line x1="22" x2="2" y1="12" y2="12" />  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />  <line x1="6" x2="6.01" y1="16" y2="16" />  <line x1="10" x2="10.01" y1="16" y2="16" /></symbol>
+<symbol id="timer" viewBox="0 0 24 24">  <line x1="10" x2="14" y1="2" y2="2" />  <line x1="12" x2="15" y1="14" y2="11" />  <circle cx="12" cy="14" r="8" /></symbol>
+<symbol id="link" viewBox="0 0 24 24">  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></symbol>
+<symbol id="image" viewBox="0 0 24 24">  <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />  <circle cx="9" cy="9" r="2" />  <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></symbol>
+<symbol id="monitor-check" viewBox="0 0 24 24">  <path d="m9 10 2 2 4-4" />  <rect width="20" height="14" x="2" y="3" rx="2" />  <path d="M12 17v4" />  <path d="M8 21h8" /></symbol>
+<symbol id="check" viewBox="0 0 24 24">  <path d="M20 6 9 17l-5-5" /></symbol>
+<symbol id="file-check-2" viewBox="0 0 24 24">  <path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4" />  <path d="M14 2v4a2 2 0 0 0 2 2h4" />  <path d="m3 15 2 2 4-4" /></symbol>
+<symbol id="triangle-alert" viewBox="0 0 24 24">  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />  <path d="M12 9v4" />  <path d="M12 17h.01" /></symbol>
+<symbol id="circle-minus" viewBox="0 0 24 24">  <circle cx="12" cy="12" r="10" />  <path d="M8 12h8" /></symbol>
+<symbol id="tag" viewBox="0 0 24 24">  <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />  <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" /></symbol>
+<symbol id="plus" viewBox="0 0 24 24">  <path d="M5 12h14" />  <path d="M12 5v14" /></symbol>
+<symbol id="x" viewBox="0 0 24 24">  <path d="M18 6 6 18" />  <path d="m6 6 12 12" /></symbol>
+<symbol id="tags" viewBox="0 0 24 24">  <path d="m15 5 6.3 6.3a2.4 2.4 0 0 1 0 3.4L17 19" />  <path d="M9.586 5.586A2 2 0 0 0 8.172 5H3a1 1 0 0 0-1 1v5.172a2 2 0 0 0 .586 1.414L8.29 18.29a2.426 2.426 0 0 0 3.42 0l3.58-3.58a2.426 2.426 0 0 0 0-3.42z" />  <circle cx="6.5" cy="9.5" r=".5" fill="currentColor" /></symbol>
+</svg>
+<main>
+<section class="inspector" aria-label="Message inspector mockup">
+<header>
+<div class="top">
+<div class="source"><svg aria-hidden="true"><use href="#mountain"/></svg>Hinterland<svg class="sep" aria-hidden="true"><use href="#chevron-right"/></svg><span>Inspector</span></div>
+<div class="toggles" role="group" aria-label="Compare the capture with suggested fixes">
+<button id="original" aria-pressed="true">Original</button>
+<button id="fixed" aria-pressed="false">Preview fixes</button>
+</div>
+<span id="history-note" class="muted" hidden>Original captures only</span>
+<button id="pair-tags" class="go-compare" hidden><svg aria-hidden="true"><use href="#tags"/></svg>Edit tags</button>
+<button id="compare-tags" class="go-compare" hidden>Compare A/B <svg aria-hidden="true"><use href="#chevron-right"/></svg></button>
+</div>
+<h1 id="heading">Your cabin is booked</h1>
+<div id="experiment-meta" class="meta" hidden>
+<span><svg aria-hidden="true"><use href="#server"/></svg>Linux 01</span>
+<span><svg aria-hidden="true"><use href="#git-branch"/></svg>Run 42</span>
+<span>Experiment · cabin-confirmation</span>
+</div>
+<div id="capture-meta" class="meta">
+<span><svg aria-hidden="true"><use href="#server"/></svg>Linux 01</span>
+<span><svg aria-hidden="true"><use href="#git-branch"/></svg>Run 42</span>
+<span>09:41:02</span>
+<span class="pass"><svg aria-hidden="true"><use href="#circle-check"/></svg>2 assertions passed on the original</span>
+</div>
+<div class="tag-row" id="quick-tags">
+<div class="tag-list" id="message-tags" aria-label="Message tags"></div>
+<button class="edit-tags" id="edit-tags"><svg aria-hidden="true"><use href="#plus"/></svg>Add tag</button>
+</div>
+<p id="simulation" hidden>Simulated changes only. The captured message and run history stay intact.</p>
+<nav class="tabs" aria-label="Inspection views">
+<button class="tab" aria-controls="checks" aria-pressed="true"><svg aria-hidden="true"><use href="#list-checks"/></svg>Checks <span id="count">2</span></button>
+<button class="tab" aria-controls="message" aria-pressed="false"><svg aria-hidden="true"><use href="#file-code-2"/></svg>Details</button>
+<button class="tab" aria-controls="history" aria-pressed="false"><svg aria-hidden="true"><use href="#chart-no-axes-column"/></svg>Analytics</button>
+<button class="tab" id="tag-tab" aria-controls="tag-view" aria-pressed="false"><svg aria-hidden="true"><use href="#tags"/></svg>Tags</button>
+<button class="tab" id="compare-tab" aria-controls="compare" aria-pressed="false" aria-label="Compare A/B"><span class="only-wide">Compare</span>A/B</button>
+</nav>
+</header>
+<div class="content">
+<section id="checks" aria-label="Message checks">
+<dl class="metrics">
+<div><dt class="data-name"><svg aria-hidden="true"><use href="#hard-drive"/></svg><span id="sizeLabel">Message size</span></dt><dd id="size"></dd></div>
+<div><dt class="data-name"><svg aria-hidden="true"><use href="#timer"/></svg>SMTP time</dt><dd id="elapsed"></dd></div>
+<div><dt class="data-name"><svg aria-hidden="true"><use href="#link"/></svg>Links</dt><dd>1</dd></div>
+<div><dt class="data-name"><svg aria-hidden="true"><use href="#image"/></svg>Images</dt><dd>1</dd></div>
+</dl>
+<div class="summary" aria-live="polite"><h2 id="headline"></h2><p id="summary"></p></div>
+<div id="findings"></div>
+</section>
+<section id="message" aria-label="Developer details" hidden>
+<div class="detail-group">
+<h2>Original SMTP envelope</h2>
+<dl class="kv">
+<dt>MAIL FROM</dt><dd>bounce@hinterland.test</dd>
+<dt>RCPT TO</dt><dd>alex@example.test</dd>
+<dt>Listener</dt><dd>127.0.0.1:1025</dd>
+<dt>Capture ID</dt><dd>m82</dd>
+</dl>
+<p class="subtext">The original took 34 ms from MAIL FROM to local acceptance. This excludes relay sync and external delivery.</p>
+</div>
+<div class="detail-group">
+<h2>Message headers</h2>
+<dl class="kv">
+<dt>From</dt><dd>Hinterland &lt;stay@hinterland.test&gt;</dd>
+<dt>To</dt><dd>alex@example.test</dd>
+<dt>Reply-To</dt><dd>help@hinterland.test</dd>
+<dt>Subject</dt><dd>Your cabin is booked</dd>
+<dt>Date</dt><dd>Sat, 26 Dec 2026 09:41:02 +1100</dd>
+<dt>Message-ID</dt><dd>&lt;booking.2841@hinterland.test&gt;</dd>
+<dt>Content-Type</dt><dd id="mime"></dd>
+</dl>
+</div>
+<div class="detail-group">
+<div class="row"><h2>Message parts</h2><b id="total"></b></div>
+<div id="parts"></div>
+<p class="subtext"><span id="basis"></span> One inline image and no downloadable attachments.</p>
+</div>
+<details><summary>HTML excerpt and link target<svg class="disclosure" aria-hidden="true"><use href="#chevron-right"/></svg></summary>
+<pre id="snippet"></pre>
+<p class="muted" style="margin-bottom:14px">The inspector reads the link text and target without opening the URL.</p>
+</details>
+</section>
+<section id="history" aria-label="Analytics for this email template" hidden>
+<div class="filter"><div><h2>Booking confirmation</h2><p class="subtext">Hinterland · Last 7 captures of this template</p></div>
+<select aria-label="Chart metric" id="metric">
+<option value="bytes">Message size (KB)</option>
+<option value="time">SMTP time (ms)</option>
+<option value="warnings">Warnings</option>
+</select></div>
+<figure><div class="chart" id="bars" role="group" aria-label="Select a test run"></div>
+<figcaption class="caption">Test run · Select a bar to inspect that capture</figcaption></figure>
+<div id="point" aria-live="polite"></div>
+<div id="totals" class="totals"></div>
+<p class="subtext">Counts include only retained captures. SMTP time measures how long the local listener took to accept a message.</p>
+</section>
+<section id="tag-view" aria-label="Manage and filter tags" hidden>
+<div class="detail-group">
+<div class="tab-title"><h2 id="editing"></h2><small id="target"></small></div>
+<div class="tag-editor" id="assigned"></div>
+<form class="tag-form" id="add-tag">
+<input id="new-tag" aria-label="New tag" placeholder="Add a tag" autocomplete="off" autocapitalize="off" spellcheck="false" list="suggestions">
+<datalist id="suggestions"></datalist>
+<button type="submit"><svg aria-hidden="true"><use href="#plus"/></svg>Add</button>
+</form>
+<p class="tag-status" role="status" id="tag-status"></p>
+</div>
+<div class="detail-group">
+<div class="tab-title"><h2>Hinterland inbox</h2><small id="match-count" aria-live="polite"></small></div>
+<p class="subtext">Select a subject to edit its tags. Combine filters to narrow the list.</p>
+<div class="tag-filters" id="tag-filters" role="group" aria-label="Require all selected tags"></div>
+<div id="tagged-mail"></div>
+</div>
+</section>
+<section id="compare" aria-label="A/B comparison" hidden>
+<div id="pair-error" class="pair-error" hidden>
+<h2 class="warn"><svg aria-hidden="true"><use href="#triangle-alert"/></svg>Check the variant tags</h2>
+<p id="reason"></p>
+<button id="repair">Edit tags <svg aria-hidden="true"><use href="#chevron-right"/></svg></button>
+</div>
+<div id="pair-ready">
+<div class="pair" id="previews"></div>
+<div class="row">
+<h2>Message details</h2>
+<label><input type="checkbox" id="changes" checked>Differences only</label>
+</div>
+<table aria-label="Captured email comparison">
+<thead><tr><th scope="col">Field</th><th scope="col">A</th><th scope="col">B</th></tr></thead>
+<tbody id="diff"></tbody>
+</table>
+<div class="ab-checks">
+<div class="row"><b>Agent test</b><button id="run-pair">Check both emails</button></div>
+<div class="result" id="ab-results" role="status" hidden></div>
+</div>
+<p class="tag-status muted">Local comparison only. No messages were delivered to recipients. Opens and clicks are unknown.</p>
+</div>
+</section>
+</div>
+<footer><span class="legend"><svg aria-hidden="true"><use href="#monitor-check"/></svg>Local inspection only</span><span id="sample">Sample message · m82</span></footer>
+</section>
+</main>
+<template id="classic">
+<div class="preview"><img src="mac.png" alt="Hinterland's lakeside cabin illustration. You're booked, Alex. Lake Cabin, 2 nights, booking reference HL-2841. View booking."></div>
+</template>
+<template id="compact">
+<div class="preview compact">
+<div class="brand"><svg aria-hidden="true"><use href="#mountain"/></svg>Hinterland</div>
+<h3>See you soon, Alex.</h3><p>Lake Cabin · 2 nights</p>
+<p class="ref">Booking reference &nbsp; <b>HL-2841</b></p>
+<div class="stay">Review my stay</div>
+<div class="signoff">The Hinterland team</div>
+</div>
+</template>
+<script>
+const get = id => document.getElementById(id);
+const svg = name => '<svg aria-hidden="true"><use href="#'+name+'"/></svg>';
+const runs = [
+  // Run, size in KB, local SMTP duration in ms, local link, missing plain text
+  [36,30.6,26,false,false], [37,31.1,28,false,false], [38,31.8,31,true,false],
+  [39,32.2,25,true,false], [40,32.2,30,false,false], [41,33.2,29,true,false], [42,45.2,34,true,true]
+].map(([id,bytes,time,local,textMissing])=>({id,bytes,time,warnings:Number(local)+Number(textMissing),local,textMissing}));
+const passed = ['From and Date are present','Message-ID is present','No unresolved template fields found','The inline image matches its Content-ID','The image has an alt attribute','The HTML declares UTF-8'];
+const originalURL = 'http://localhost:3000/stay/2841';
+const revisedURL = 'https://cabin.example.test/stay/2841';
+const findings = [
+  ['Booking link points to localhost',
+   '<p>On a phone, this link looks for a server on the phone. Mailcatcher’s preview mapping leaves the original email unchanged.</p><pre>'+originalURL+'</pre><p><strong>Suggested fix</strong> · Use the base URL for the target environment. Keep localhost for tests that run on the same machine.</p>'],
+  ['No plain-text version',
+   '<p>Readers that display plain text have no alternative to the HTML email.</p><pre>multipart/related\n  text/html\n  image/jpeg · cabin</pre><p><strong>Suggested fix</strong> · Add a text/plain part with the booking reference and the same destination. Put it first in multipart/alternative, followed by the HTML and its inline image.</p>']
+];
+const auth = '<p><strong>SPF</strong> needs the sending server’s IP as seen by the receiving system.</p><p><strong>DKIM</strong> has no signature to verify in this sample. A production sender may sign it later.</p><p><strong>DMARC</strong> needs an authenticated domain aligned with the visible From address.</p><p>No DNS lookups, external deliveries or link requests were made.</p>';
+function disclosure(icon,kind,title,content,open=false) {
+  return '<details'+(open?' open':'')+'><summary><span class="'+kind+'">'+svg(icon)+'</span>'+title+'<svg class="disclosure" aria-hidden="true"><use href="#chevron-right"/></svg></summary><div class="explanation">'+content+'</div></details>';
+}
+function showVariant(fixed){
+  get('fixed').setAttribute('aria-pressed',String(fixed));
+  get('original').setAttribute('aria-pressed',String(!fixed));
+  get('simulation').hidden=!fixed;
+  const url=fixed?revisedURL:originalURL;
+  const checks=fixed?[...passed,'Booking link uses a nonlocal HTTPS example URL','Plain-text alternative present']:passed;
+  const parts=[['Inline image',32,'#548dff'],['HTML',12.4,'#8e76e6'],...(fixed?[['Plain text',1.2,'#26aa99']]:[]),['Headers and MIME boundaries',fixed?1:0.8,'#9aaabc']];
+  const total=parts.reduce((sum,p)=>sum+p[1],0);
+  get('sizeLabel').textContent=fixed?'Estimated size':'Message size';
+  get('elapsed').innerHTML=fixed?'<span class="unit">Not measured</span>':'34 <span class="unit">ms</span>';
+  get('basis').textContent=fixed?'Estimated encoded sizes for the preview.':'Encoded sizes in the captured message.';
+  get('size').innerHTML=total.toFixed(1)+' <span class="unit">KB</span>';
+  get('total').textContent=total.toFixed(1)+(fixed?' KB estimated':' KB');
+  get('parts').innerHTML='<div class="parts" aria-hidden="true">'+parts.map(([,size,color])=>'<span style="flex:'+size+';background:'+color+'"></span>').join('')+'</div>'+parts.map(([name,size,color])=>'<div class="part"><i style="background:'+color+'"></i>'+name+'<b>'+size.toFixed(1)+' KB</b></div>').join('');
+  get('mime').textContent=fixed?'multipart/alternative':'multipart/related';
+  get('snippet').textContent='<img src="cid:cabin" alt="Cabin beside an alpine lake">\n<a href="'+url+'">View booking</a>';
+  get('count').hidden=fixed;
+  get('headline').textContent=fixed?'No local issues in this preview':'2 warnings';
+  get('summary').textContent='0 errors · '+checks.length+' passed · 3 not checked';
+  const rows=checks.map(check=>'<div class="rule"><span class="pass">'+svg('check')+'</span>'+check+'</div>').join('');
+  get('findings').innerHTML=(fixed?
+    disclosure('file-check-2','pass','Two changes in this preview','<p>The link uses a fictional preview host. No request was sent.</p><pre>'+url+'</pre><p>The plain-text alternative includes the same booking reference and URL.</p><pre>Lake Cabin · 2 nights\nBooking reference HL-2841\n'+url+'</pre>',true):
+    findings.map(([name,body],index)=>disclosure('triangle-alert','warn',name,body,index===0)).join(''))+
+    disclosure('circle-check','pass',checks.length+' local checks passed',rows)+
+    disclosure('circle-minus','grey','Not checked here · SPF, DKIM, DMARC',auth);
+}
+let selected = runs.length-1;
+function chart(){
+  const key=get('metric').value;
+  const max=Math.max(...runs.map(r=>r[key]),1);
+  const format=n=>key==='bytes'?n.toFixed(1):String(n);
+  get('bars').innerHTML=runs.map((r,index)=>'<button class="bar" aria-pressed="'+(index===selected)+'" aria-label="Run '+r.id+', '+format(r[key])+' '+({bytes:'KB',time:'ms',warnings:'warnings'})[key]+'"><span class="column">'+format(r[key])+'<i style="height:'+r[key]/max*103+'px"></i></span>#'+r.id+'</button>').join('');
+  [...get('bars').children].forEach((b,i)=>b.onclick=()=>{selected=i;chart();get('bars').children[i].focus({preventScroll:true})});
+  const r=runs[selected],previous=runs[selected-1];
+  const delta=previous?r[key]-previous[key]:0;
+  const units={bytes:' KB',time:' ms',warnings:Math.abs(delta)===1?' warning':' warnings'}[key];
+  const comparison=!previous?'First retained capture':(delta===0?'No change':(delta>0?'+':'−')+format(Math.abs(delta))+units)+' vs run '+previous.id;
+  const names=[r.local?'Localhost link':'',r.textMissing?'Missing plain text':''].filter(Boolean);
+  const change=r.id===42?({bytes:'The inline image grew from 18.6 KB to 32 KB. Removing the plain-text part and its framing saved 1.4 KB.',warnings:'The plain-text version disappeared in this run.',time:'The local listener took 5 ms longer to accept this message.'})[key]:'';
+  get('point').innerHTML='<div class="row"><h2>Run '+r.id+'</h2><span class="muted">'+comparison+'</span></div><p>'+r.bytes.toFixed(1)+' KB · '+r.time+' ms · '+r.warnings+' warning'+(r.warnings===1?'':'s')+'</p>'+(change?'<p>'+change+'</p>':'')+'<p class="'+(names.length?'warn':'pass')+'">'+svg(names.length?'triangle-alert':'circle-check')+(names.join(' · ')||'No local issues')+'</p>';
+  const warned=runs.filter(r=>r.warnings).length;
+  const median=runs.map(r=>r.time).sort((a,b)=>a-b)[Math.floor(runs.length/2)];
+  get('totals').textContent=warned+' of '+runs.length+' captures had warnings. Median SMTP time was '+median+' ms.';
+}
+get('original').onclick=()=>showVariant(false);
+get('fixed').onclick=()=>showVariant(true);
+get('metric').onchange=chart;
+// All edits in this mockup live only in the current page.
+const inbox=[
+  {id:'m82',subject:'Your cabin is booked',origin:'Run 42 · Linux 01',tags:['checkout','booking','variant-a'],
+   run:42,experiment:'cabin-confirmation',preview:'classic',reference:'HL-2841',label:'View booking',url:originalURL,
+   size:45.2,text:false,images:1,links:1,issues:['Localhost link','No plain text']},
+  {id:'m83',subject:'Alex, your stay is confirmed',origin:'Run 42 · Linux 01',tags:['checkout','booking','variant-b'],
+   run:42,experiment:'cabin-confirmation',preview:'compact',reference:'HL-2841',label:'Review my stay',url:revisedURL,
+   size:9.8,text:true,images:0,links:1,issues:[]},
+  {id:'m81',subject:'Your receipt',origin:'Run 42 · Linux 01',tags:['checkout','receipt']},
+  {id:'m77',subject:'Trip reminder',origin:'Manual · Linux 01',tags:['booking','reminder']}
+];
+let current=inbox[0];
+const activeTags=new Set();
+function editMessage(message){
+  current=message;
+  get('new-tag').value='';
+  tagStatus('');
+  renderTags();
+  get('new-tag').focus();
+}
+function tagStatus(message,error=false){
+  get('tag-status').textContent=message;
+  get('tag-status').dataset.error=String(error);
+}
+function tagButton(name,action){
+  const button=document.createElement('button');
+  button.type='button';
+  const label=document.createElement('span');
+  label.textContent=name;
+  button.append(label);
+  if(action==='filter'){
+    button.setAttribute('aria-pressed',String(activeTags.has(name)));
+    button.onclick=()=>{
+      if(activeTags.has(name)) activeTags.delete(name);
+      else activeTags.add(name);
+      renderTags();
+      [...get('tag-filters').children].find(b=>b.textContent===name).focus({preventScroll:true});
+    };
+    return button;
+  }
+  const colors = ['var(--blue)','light-dark(#7745ba,#c6a3ff)','var(--leaf)','var(--amber)'];
+  const tone=name==='variant-a'?0:name==='variant-b'?1:[...name].reduce((n,c)=>n+c.codePointAt(0),0)%colors.length;
+  button.style.setProperty('--tag-ink',colors[tone]);
+  if(action==='remove'){
+    button.setAttribute('aria-label','Remove '+name+' from this message');
+    button.insertAdjacentHTML('beforeend',svg('x'));
+    button.onclick=()=>{
+      current.tags=current.tags.filter(tag=>tag!==name);
+      tagStatus('Removed "'+name+'" from this email.');
+      renderTags();
+      get('new-tag').focus({preventScroll:true});
+    };
+  }else{
+    button.insertAdjacentHTML('afterbegin',svg('tag'));
+    button.setAttribute('aria-label','Show emails tagged '+name);
+    button.onclick=()=>{
+      activeTags.clear();activeTags.add(name);
+      get('tag-tab').click();renderTags();
+      get('tag-filters').querySelector('[aria-pressed=true]').focus({preventScroll:true});
+    };
+  }
+  return button;
+}
+function renderTags(){
+  const names=[...new Set(inbox.flatMap(m=>m.tags))].sort();
+  for(const name of activeTags) if(!names.includes(name)) activeTags.delete(name);
+  get('message-tags').replaceChildren(...inbox[0].tags.map(t=>tagButton(t,'show')));
+  get('editing').textContent='Tags on "'+current.subject+'"';
+  get('target').textContent='Capture '+current.id;
+  get('assigned').replaceChildren(...current.tags.map(t=>tagButton(t,'remove')));
+  if(!current.tags.length) get('assigned').textContent='No tags on this email.';
+  get('suggestions').replaceChildren(...names.filter(t=>!current.tags.includes(t)).map(t=>new Option(t,t)));
+  const reset=document.createElement('button');
+  reset.textContent='All';
+  reset.setAttribute('aria-pressed',String(!activeTags.size));
+  reset.onclick=()=>{activeTags.clear();renderTags();get('tag-filters').firstChild.focus({preventScroll:true})};
+  get('tag-filters').replaceChildren(reset,...names.map(t=>tagButton(t,'filter')));
+  const matches=inbox.filter(m=>[...activeTags].every(tag=>m.tags.includes(tag)));
+  get('match-count').textContent=matches.length+' of '+inbox.length+' emails'+(activeTags.size>1?' · All selected tags':'');
+  get('tagged-mail').replaceChildren();
+  if(!matches.length) get('tagged-mail').textContent='No email has all those tags. Choose All to clear the filter.';
+  for(const m of matches){
+    const row=document.createElement('div');
+    row.className='tag-result';
+    const heading=document.createElement('div');
+    const subject=document.createElement('button');
+    subject.className='subject';
+    subject.setAttribute('aria-label','Edit tags for '+m.subject);
+    subject.setAttribute('aria-pressed',String(m===current));
+    subject.textContent=m.subject;
+    subject.insertAdjacentHTML('beforeend',svg('tag'));
+    subject.onclick=()=>editMessage(m);
+    const origin=document.createElement('small');
+    origin.textContent=m.origin+' · '+m.id;
+    heading.append(subject,origin);
+    const list=document.createElement('div');
+    list.className='tag-list';
+    list.append(...m.tags.map(t=>tagButton(t,'show')));
+    row.append(heading,list);
+    get('tagged-mail').append(row);
+  }
+}
+get('add-tag').onsubmit=event=>{
+  event.preventDefault();
+  const input=get('new-tag');
+  const name=input.value.trim().toLowerCase();
+  if(!name) tagStatus('Enter a tag name.',true);
+  else if(current.tags.includes(name)) tagStatus('This email already has that tag.',true);
+  else {
+    current.tags.push(name);
+    input.value='';
+    tagStatus('Added "'+name+'" to this email.');
+    renderTags();
+  }
+  input.focus({preventScroll:true});
+};
+get('edit-tags').onclick=()=>{get('tag-tab').click();editMessage(inbox[0])};
+renderTags();
+const variantNames=['variant-a','variant-b'];
+function matchedPair(){
+  const candidates=inbox.filter(m=>m.run===42 && m.experiment==='cabin-confirmation');
+  const groups=variantNames.map(tag=>candidates.filter(m=>m.tags.includes(tag)));
+  const problems=groups.flatMap((group,i)=>group.length===1?[]:[variantNames[i]+' matches '+group.length+' messages.']);
+  if(!problems.length && groups[0][0]===groups[1][0]) problems.push('One message has both variant tags.');
+  return {issues:problems, pair:groups.map(group=>group[0])};
+}
+function renderPair(){
+  const {issues,pair}=matchedPair();
+  get('ab-results').hidden=true;
+  get('ab-results').replaceChildren();
+  get('pair-error').hidden=!issues.length;
+  get('pair-ready').hidden=!!issues.length;
+  get('previews').replaceChildren();
+  get('diff').replaceChildren();
+  if(issues.length){
+    get('reason').textContent=issues.join(' ')+' Assign variant-a and variant-b to different booking emails in this experiment. Each tag must match exactly once.';
+    return;
+  }
+  for(const [index,message] of pair.entries()){
+    const pane=document.createElement('section');
+    pane.className='variant';
+    const tags=document.createElement('div');
+    tags.className='tag-list';
+    const capture=document.createElement('small');
+    capture.textContent=message.id;
+    tags.append(tagButton(variantNames[index],'show'),capture);
+    const title=document.createElement('h2');
+    title.textContent=message.subject;
+    const zoom=document.createElement('button');
+    zoom.className='zoom-email';
+    zoom.setAttribute('aria-label','Enlarge preview of '+message.subject);
+    zoom.setAttribute('aria-expanded','false');
+    const sample=document.createElement('div');
+    sample.className='email-sample';
+    sample.append(get(message.preview).content.cloneNode(true),zoom);
+    zoom.onclick=()=>{
+      const expanded=pane.classList.toggle('expanded');
+      zoom.setAttribute('aria-expanded',String(expanded));
+      zoom.setAttribute('aria-label',expanded?'Return to both variants':'Enlarge preview of '+message.subject);
+    };
+    pane.append(tags,title,sample);
+    get('previews').append(pane);
+  }
+  const fields=[
+    ['Button',m=>m.label],['Link',m=>new URL(m.url).host],
+    ['Size',m=>m.size.toFixed(1)+' KB'],['Inline images',m=>String(m.images)],
+    ['Plain text',m=>m.text?'Present':'Missing'],['Warnings',m=>m.issues.join(' · ')||'None'],
+    ['Reference',m=>m.reference],['Links',m=>String(m.links)],['Recipient',()=> 'alex@example.test']
+  ];
+  for(const [name,value] of fields){
+    const values=pair.map(value);
+    const row=document.createElement('tr');
+    row.hidden=get('changes').checked && values[0]===values[1];
+    const label=document.createElement('th');
+    label.scope='row';
+    label.textContent=name;
+    row.append(label);
+    for(const [i,text] of values.entries()){
+      const cell=document.createElement('td');
+      cell.textContent=text;
+      if(name==='Warnings') cell.style.color=pair[i].issues.length?'var(--amber)':'var(--leaf)';
+      row.append(cell);
+    }
+    get('diff').append(row);
+  }
+}
+get('changes').onchange=()=>{for(const row of get('diff').rows) row.hidden=get('changes').checked && row.cells[1].textContent===row.cells[2].textContent};
+get('run-pair').onclick=()=>{
+  const {issues,pair}=matchedPair();
+  if(issues.length) return renderPair();
+  const results=get('ab-results');
+  results.replaceChildren();
+  results.hidden=false;
+  for(const [index,m] of pair.entries()){
+    const checks=[m.reference==='HL-2841',m.links===1,m.text,new URL(m.url).protocol==='https:'];
+    const failed=['Booking reference','One link','Plain text','HTTPS link'].filter((_,i)=>!checks[i]);
+    const outcome=document.createElement('div');
+    outcome.className='rule';
+    outcome.innerHTML=failed.length?'<span class="warn">'+svg('triangle-alert')+'</span>':'<span class="pass">'+svg('circle-check')+'</span>';
+    outcome.append((index?'B':'A')+' · '+(checks.length-failed.length)+'/4 passed'+(failed.length?' · Failed checks include '+failed.join(' and '):''));
+    results.append(outcome);
+  }
+  const note=document.createElement('p');
+  note.className='subtext';
+  note.textContent='This sample test requires HL-2841, one link, plain text and an HTTPS destination. No links were opened.';
+  results.append(note);
+};
+get('compare-tags').onclick=()=>get('compare-tab').click();
+function editPair(){
+  activeTags.clear();
+  get('tag-tab').click();
+  renderTags();
+}
+get('pair-tags').onclick=editPair;
+get('repair').onclick=editPair;
+const tabs=document.querySelectorAll('.tab');
+for(const button of tabs) button.onclick=()=>{
+  for(const tab of tabs) {
+    tab.setAttribute('aria-pressed',String(tab===button));
+    get(tab.getAttribute('aria-controls')).hidden=tab!==button;
+  }
+  const comparing=!get('compare').hidden;
+  const showPreview=get('history').hidden && get('tag-view').hidden && !comparing;
+  if(get('tag-view').hidden&&current!==inbox[0]){
+    current=inbox[0];get('new-tag').value='';tagStatus('');renderTags();
+  }
+  document.querySelector('.toggles').hidden=!showPreview;
+  get('quick-tags').hidden=!get('tag-view').hidden || comparing;
+  get('heading').textContent=comparing?'Booking confirmation':get('tag-view').hidden?inbox[0].subject:'Email tags';
+  get('experiment-meta').hidden=!comparing;
+  get('capture-meta').hidden=comparing||!get('tag-view').hidden;
+  get('pair-tags').hidden=!comparing;
+  get('compare-tags').hidden=get('tag-view').hidden;
+  get('sample').textContent=comparing?'Sample experiment':get('tag-view').hidden?'Sample message · m82':'Sample inbox';
+  if(comparing) renderPair();
+  get('history-note').hidden=get('history').hidden;
+  get('simulation').hidden=!showPreview||get('fixed').getAttribute('aria-pressed')!=='true';
+};
+showVariant(false);
+chart();
+if(location.hash==='#tags') get('tag-tab').click();
+if(location.hash==='#compare') get('compare-tab').click();
+if(window.parent!==window) {
+  new ResizeObserver(([entry])=>window.parent.postMessage({inspectorHeight:entry.contentRect.height},'*')).observe(document.querySelector('main'));
+}
+</script>
+</body>
+</html>
