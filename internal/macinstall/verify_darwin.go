@@ -88,7 +88,7 @@ func VerifyDistribution(archive, version, team string) error {
 	if _, err := tool("xcrun", "stapler", "validate", app); err != nil {
 		return err
 	}
-	_, err = tool("spctl", "--assess", "--type", "execute", "--verbose=4", app)
+	_, err = tool("syspolicy_check", "distribution", app)
 	return err
 }
 
