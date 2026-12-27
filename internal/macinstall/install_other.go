@@ -9,3 +9,7 @@ import "errors"
 func Install(archive, version string) (func() error, error) {
 	return nil, errors.New("app updates require macOS")
 }
+
+func VerifyDistribution(archive, version, team string) error {
+	return errors.New("Mac distribution checks require macOS")
+}

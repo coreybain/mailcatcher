@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 
+	"mailcatcher/internal/macinstall"
 	"mailcatcher/internal/update"
 )
 
@@ -35,8 +36,16 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "keygen" {
 		return generateKey(keyPath)
 	}
-	if len(args) != 1 || args[0] != "package" {
-		return errors.New("use make release-key or make release")
+	if len(args) != 1 || (args[0] != "package" && args[0] != "package-notarized") {
+		return errors.New("use make release-key, make release or make release-notarized")
+	}
+	notarized := args[0] == "package-notarized"
+	archive, team := os.Getenv("NOTARIZED_MAC_ZIP"), os.Getenv("DEVELOPER_TEAM")
+	if notarized && (archive == "" || team == "") {
+		return errors.New("set NOTARIZED_MAC_ZIP and DEVELOPER_TEAM for the signed Mac app")
+	}
+	if !notarized && archive != "" {
+		return errors.New("use make release-notarized to include NOTARIZED_MAC_ZIP")
 	}
 	repo, tag := os.Getenv("RELEASE_REPO"), os.Getenv("RELEASE_TAG")
 	if !update.ValidRepository(repo) {
@@ -81,8 +90,20 @@ func run(args []string) error {
 		return err
 	}
 	build := filepath.Join(root, "build", "release")
-	cmd := exec.Command("make", "mac", "fleet", "OUT="+stage, "MAC_BUILD="+filepath.Join(build, "apple"),
-		"BIN="+filepath.Join(build, "mcatch"), "APP_VERSION="+version, "UPDATE_REPO="+repo, "UPDATE_PUBLIC_KEY="+publicKey(key))
+	targets := []string{"fleet"}
+	if notarized {
+		dst := filepath.Join(stage, update.MacAsset)
+		if err := exec.Command("/bin/cp", "--", archive, dst).Run(); err != nil {
+			return fmt.Errorf("copy notarized ZIP %q: %w", archive, err)
+		}
+		if err := macinstall.VerifyDistribution(dst, version, team); err != nil {
+			return fmt.Errorf("verify notarized ZIP: %w", err)
+		}
+	} else {
+		targets = append(targets, "mac")
+	}
+	cmd := exec.Command("make", append(targets, "OUT="+stage, "MAC_BUILD="+filepath.Join(build, "apple"),
+		"BIN="+filepath.Join(build, "mcatch"), "APP_VERSION="+version, "UPDATE_REPO="+repo, "UPDATE_PUBLIC_KEY="+publicKey(key))...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return err

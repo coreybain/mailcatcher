@@ -68,7 +68,29 @@ For a local build without a tag, use `make release RELEASE_TAG=v0.2.0`. The vers
 | `mailcatcher-update.json` | Signed repository, version, optional highlights, asset names, sizes and SHA-256 digests |
 | `SHA256SUMS` | Checksums for manual inspection |
 
-The release key authenticates updates. The Mac package uses an ad hoc code signature. It has no Developer ID signature or Apple notarization. If you add Developer ID signing and notarization to your own release process, finish both before creating the signed manifest. Changing a packaged file afterward invalidates verification.
+The release key authenticates updates. Use `make release` for local rehearsals. Its ad hoc Mac signature is unsuitable for public downloads. For distribution, use the notarized workflow below instead of creating a local rehearsal with the same tag.
+
+## Notarize the Mac download
+
+First build the release tag with the correct repository and public verification key. The signing Mac can be a different machine. Transfer only the ZIP and signing script to it. The Developer ID private key stays in that Mac's keychain.
+
+```sh
+make mac UPDATE_REPO="$RELEASE_REPO" UPDATE_PUBLIC_KEY="$(cat docs/release.pub)"
+```
+
+Configure a [notarytool keychain profile](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool) on the signing Mac. Set `DEVELOPER_ID` to the full Developer ID Application certificate name and `NOTARY_PROFILE` to the saved profile name. The next command signs the helper and app, submits the ZIP to Apple, waits for acceptance and attaches the ticket.
+
+```sh
+apple/notarize.sh dist/Mailcatcher-macOS-arm64.zip Mailcatcher-notarized.zip
+```
+
+Return the completed ZIP to the release machine. Set `DEVELOPER_TEAM` to the ten-character team ID. With `RELEASE_REPO` and `RELEASE_KEY` set, run the following command at the same tag.
+
+```sh
+make release-notarized NOTARIZED_MAC_ZIP="$PWD/Mailcatcher-notarized.zip"
+```
+
+This also works with a ZIP of a Developer ID app exported after notarization in Xcode. The packager checks the archive layout, app identity, team, helper signature, version, stapled ticket and Gatekeeper assessment before signing the manifest. Keep the ZIP unchanged after packaging. The standalone Mac service binaries are separate from the notarized app.
 
 ## Publish a release
 

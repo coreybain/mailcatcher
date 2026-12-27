@@ -63,6 +63,35 @@ type bundleInfo struct {
 	CFBundleIdentifier, CFBundleExecutable, CFBundlePackageType, CFBundleShortVersionString string
 }
 
+// VerifyDistribution applies the installer's checks to the exact archive that
+// will be signed into the release manifest, including its nested SMTP helper.
+func VerifyDistribution(archive, version, team string) error {
+	if !teamID.MatchString(team) {
+		return errors.New("expected a ten-character Apple developer team ID")
+	}
+	stage, err := os.MkdirTemp("", "mailcatcher-distribution-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := unpack(archive, stage); err != nil {
+		return err
+	}
+	app := filepath.Join(stage, bundleName)
+	found, _, err := inspectBundle(app, team)
+	if err != nil {
+		return err
+	}
+	if found != version {
+		return fmt.Errorf("expected Mailcatcher %s, found %s", version, found)
+	}
+	if _, err := tool("xcrun", "stapler", "validate", app); err != nil {
+		return err
+	}
+	_, err = tool("spctl", "--assess", "--type", "execute", "--verbose=4", app)
+	return err
+}
+
 func inspectBundle(app, currentTeam string) (version, team string, err error) {
 	for _, path := range []string{"", "Contents", "Contents/MacOS", "Contents/Helpers"} {
 		if info, err := os.Lstat(filepath.Join(app, path)); err != nil || !info.IsDir() {

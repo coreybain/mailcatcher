@@ -8,7 +8,7 @@ MAC_BUILD ?= build/apple
 APP_VERSION ?= $(shell awk '/^MARKETING_VERSION =/ {print $$3; exit}' apple/App.xcconfig)
 STAMP := -X mailcatcher/internal/update.Version=$(APP_VERSION) -X mailcatcher/internal/update.Repository=$(UPDATE_REPO) -X mailcatcher/internal/update.PublicKey=$(UPDATE_PUBLIC_KEY)
 
-.PHONY: build test smoke fleet mac ios testflight android apple-test android-test notifications-test demo release release-key
+.PHONY: build test smoke fleet mac ios testflight android apple-test android-test notifications-test demo release release-key release-notarized
 
 build:
 	$(GO) build -trimpath -ldflags '$(STAMP)' -o "$(BIN)" ./cmd/mcatch
@@ -20,6 +20,11 @@ release-key:
 
 release:
 	$(GO) run ./cmd/release package
+
+# Accept a finished, stapled ZIP from the signing Mac. Never rebuild it after notarization.
+export NOTARIZED_MAC_ZIP DEVELOPER_TEAM
+release-notarized:
+	$(GO) run ./cmd/release package-notarized
 
 test:
 	$(GO) test -race ./...

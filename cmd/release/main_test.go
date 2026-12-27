@@ -113,3 +113,20 @@ func TestPackagingRequiresExplicitConfig(t *testing.T) {
 		t.Fatal("allowed unstable tag")
 	}
 }
+
+func TestNotarizedPackagingDoesNotFallBack(t *testing.T) {
+	t.Setenv("RELEASE_KEY", filepath.Join(t.TempDir(), "key.pem"))
+	t.Setenv("NOTARIZED_MAC_ZIP", "")
+	t.Setenv("DEVELOPER_TEAM", "AA99999999")
+	if err := run([]string{"package-notarized"}); err == nil || !strings.Contains(err.Error(), "NOTARIZED_MAC_ZIP") {
+		t.Fatalf("missing ZIP: %v", err)
+	}
+	t.Setenv("NOTARIZED_MAC_ZIP", "test.zip")
+	t.Setenv("DEVELOPER_TEAM", "")
+	if err := run([]string{"package-notarized"}); err == nil || !strings.Contains(err.Error(), "DEVELOPER_TEAM") {
+		t.Fatalf("missing developer team: %v", err)
+	}
+	if err := run([]string{"package"}); err == nil || !strings.Contains(err.Error(), "release-notarized") {
+		t.Fatalf("silently dropped the signed app: %v", err)
+	}
+}

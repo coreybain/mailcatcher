@@ -1,6 +1,6 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.spiritdevs.Mailcatcher
 PRODUCT_NAME = Mailcatcher
-MARKETING_VERSION = 0.2.0
+MARKETING_VERSION = 0.2.1
 MARKETING_VERSION[sdk=iphone*] = 0.1.0
 CURRENT_PROJECT_VERSION = 2
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx

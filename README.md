@@ -10,7 +10,7 @@ Catch development email on a Mac or Linux workstation and read it on a Mac, iPho
 
 ## Catch your first email
 
-On an Apple silicon Mac with macOS 14 or later, unzip the Mac download, move `Mailcatcher.app` into `~/Applications` and open it. The app includes the listener. The download is ad hoc signed and has no Apple notarization. If macOS blocks it, [build the app from source with updates enabled](docs/updates.md#build-a-mac-app-that-follows-the-public-releases).
+On an Apple silicon Mac with macOS 14 or later, unzip the Mac download, move `Mailcatcher.app` into `~/Applications` and open it. The app includes the listener. If macOS blocked the 0.2.0 download, replace it with the signed and notarized Mac app from 0.2.1 or later. You can also [build from source with updates enabled](docs/updates.md#build-a-mac-app-that-follows-the-public-releases).
 
 For a headless Mac or Linux workstation, download the matching `mcatch-<os>-<architecture>` file. Rename it to `mcatch`, run `chmod +x mcatch`, then start `./mcatch serve` or [install the boot service](docs/service.md).
 
@@ -75,7 +75,8 @@ Add `--require-text --https-only` to reproduce the two deliberate failures in A.
 | `make build` | Local `build/mcatch` binary. Run `build/mcatch serve` for standalone capture. |
 | `make fleet` | macOS and Linux arm64 and amd64 binaries and checksums in `dist/`. |
 | `make mac` | Locally signed arm64 app with the listener embedded, plus a ZIP. |
-| `make release` | Packages the Mac app, four service executables and a signed manifest locally. See [release configuration](docs/updates.md#package-a-release). |
+| `make release` | Packages an ad hoc development build, four service executables and a signed update manifest locally. |
+| `make release-notarized` | Verifies the finished Mac ZIP and packages the [public release](docs/updates.md#notarize-the-mac-download). |
 | `make ios` | iOS Simulator app and ZIP. Use Xcode signing to run on a physical phone. |
 | `make testflight DEVELOPMENT_TEAM=TEAM_ID` | Archives the iOS app and uploads it to Apple for internal TestFlight testing. |
 | `make android` | Debug APK. Requires JDK 17 and Android SDK 35. |
@@ -84,7 +85,7 @@ Add `--require-text --https-only` to reproduce the two deliberate failures in A.
 | `make apple-test` | Swift model and integration tests using a temporary listener and relay. |
 | `make android-test` | Android JVM tests and lint. |
 
-The Mac package uses an ad hoc signature. Android uses a debug certificate. The iOS simulator and TestFlight builds are separate. See [verification notes](docs/verification.md) for the test history and remaining limits.
+The local `make mac` build uses an ad hoc signature. Android uses a debug certificate. The iOS simulator and TestFlight builds are separate. See [verification notes](docs/verification.md) for the test history and remaining limits.
 
 ## Design and implementation
 

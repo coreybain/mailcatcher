@@ -235,3 +235,12 @@ func TestLocationAndTimeout(t *testing.T) {
 		t.Fatalf("expected timeout, got %v", err)
 	}
 }
+
+func TestDistributionRejectsAdHocApp(t *testing.T) {
+	archive := compress(t, fixture(t, t.TempDir(), "0.2.1"))
+	for _, team := range []string{"", "AA99999999"} {
+		if err := VerifyDistribution(archive, "0.2.1", team); err == nil {
+			t.Fatalf("accepted an ad hoc distribution archive for team %q", team)
+		}
+	}
+}
