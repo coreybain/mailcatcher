@@ -3,17 +3,36 @@ import SwiftUI
 struct MessageRow: View {
     let message: Message
     #if os(macOS)
-    private let titleFont = Font.title3.weight(.semibold)
-    private let detailFont = Font.body
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(message.title)
+                .font(.body.weight(.semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(message.title)
+            HStack(spacing: 5) {
+                HStack(spacing: 4) {
+                    Text(message.project)
+                    Text("·").accessibilityHidden(true)
+                    Text(message.compactOrigin)
+                }
+                .help("\(message.project) · \(message.origin)")
+                IssuesLabel(message: message, compact: true)
+                Spacer(minLength: 0)
+                Text(message.capturedAt, format: .dateTime.hour().minute()).fixedSize()
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
     #else
     private let titleFont = Font.headline
     private let detailFont = Font.subheadline
-    #endif
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            #if os(iOS)
             ProjectIcon(name: message.project).font(.title3).frame(width: 26)
-            #endif
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(message.project).font(titleFont).lineLimit(1)
@@ -28,6 +47,7 @@ struct MessageRow: View {
             }
         }.accessibilityElement(children: .combine)
     }
+    #endif
 }
 
 struct ProjectIcon: View {
@@ -62,14 +82,27 @@ func stationGlyph(_ name: String) -> String {
 
 struct IssuesLabel: View {
     let message: Message
+    var compact = false
+
     var body: some View {
-        let errors = message.issues.filter { $0.severity == "error" }.count
-        let warnings = message.issues.count - errors
-        if errors > 0 || warnings > 0 {
-            let titles = [
-                errors > 0 ? (errors == 1 ? "1 error" : "\(errors) errors") : nil,
-                warnings > 0 ? (warnings == 1 ? "1 warning" : "\(warnings) warnings") : nil
-            ].compactMap { $0 }
+        let issues = message.issues
+        let errors = issues.filter { $0.severity == "error" }.count
+        let warnings = issues.count - errors
+        let errorTitle = errors == 1 ? "1 error" : "\(errors) errors"
+        let warningTitle = warnings == 1 ? "1 warning" : "\(warnings) warnings"
+        if compact {
+            if errors > 0 {
+                Text("\(Image(systemName: "xmark.octagon")) \(errors)")
+                    .foregroundStyle(.red).fixedSize()
+                    .accessibilityLabel(errorTitle).help(errorTitle)
+            }
+            if warnings > 0 {
+                Text("\(Image(systemName: "exclamationmark.triangle")) \(warnings)")
+                    .foregroundStyle(.orange).fixedSize()
+                    .accessibilityLabel(warningTitle).help(warningTitle)
+            }
+        } else if !issues.isEmpty {
+            let titles = [errors > 0 ? errorTitle : nil, warnings > 0 ? warningTitle : nil].compactMap { $0 }
             Label(titles.joined(separator: " · "), systemImage: errors > 0 ? "xmark.octagon" : "exclamationmark.triangle")
                 .foregroundStyle(errors > 0 ? Color.red : .orange)
         } else if (message.findings ?? []).contains(where: { $0.severity == "passed" }) {

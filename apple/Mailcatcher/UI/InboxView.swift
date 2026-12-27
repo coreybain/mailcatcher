@@ -349,7 +349,7 @@ struct InboxView: View {
             else {
                 List(visible, selection: $selection) { item in
                     MessageRow(message: item)
-                        .padding(.vertical, 9).padding(.horizontal, 5)
+                        .padding(.vertical, 3).padding(.horizontal, 5)
                         .tag(item.id)
                 }
                 .listStyle(.inset)
