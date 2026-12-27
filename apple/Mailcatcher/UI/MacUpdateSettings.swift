@@ -61,14 +61,8 @@ struct MacUpdateSettings: View {
                     }
                 }
             }
-            if let release = updates.ready, !release.highlights.isEmpty || release.notesURL != nil {
-                Section("What’s new in \(release.version)") {
-                    if !release.highlights.isEmpty {
-                        UpdateHighlights(items: release.highlights).padding(.vertical, 4)
-                    }
-                    if let url = release.notesURL { FullNotesLink(url: url) }
-                }
-            }
+            if let release = updates.ready { notes(for: release) }
+            if let release = updates.installed { notes(for: release) }
             if updates.configured {
                 Section {
                     Toggle("Automatically check for and download updates", isOn: $updates.automatic)
@@ -84,6 +78,17 @@ struct MacUpdateSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder private func notes(for release: ReleaseNotes) -> some View {
+        if !release.highlights.isEmpty || release.notesURL != nil {
+            Section("What’s new in \(release.version)") {
+                if !release.highlights.isEmpty {
+                    UpdateHighlights(items: release.highlights).padding(.vertical, 4)
+                }
+                if let url = release.notesURL { FullNotesLink(url: url) }
+            }
+        }
     }
 
     private var status: String {

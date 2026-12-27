@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,13 +59,13 @@ func configure(t *testing.T) ed25519.PrivateKey {
 	return key
 }
 
-func sign(t *testing.T, key ed25519.PrivateKey, repo, version, name, body string) []byte {
+func sign(t *testing.T, key ed25519.PrivateKey, repo, version, name, body string, highlights ...Highlight) []byte {
 	t.Helper()
 	digest, err := Digest(strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := json.Marshal(Manifest{Format: 1, Repository: repo, Version: version, Assets: map[string]Asset{name: digest}})
+	m, err := json.Marshal(Manifest{Format: 1, Repository: repo, Version: version, Highlights: highlights, Assets: map[string]Asset{name: digest}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +151,43 @@ func TestVerifiedCacheAndInstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, MacAsset)); !os.IsNotExist(err) {
 		t.Fatal("left installed download")
+	}
+}
+
+func TestInstalledReleaseNotes(t *testing.T) {
+	key := configure(t)
+	note := Highlight{Title: "Compact inbox", Detail: "See more messages.", Symbol: "tray"}
+	signed := sign(t, key, Repository, Version, MacAsset, "zip", note)
+	dir := filepath.Join(t.TempDir(), "cache")
+	cache, err := OpenCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+
+	// On the first launch after an update, no network check is necessary.
+	if err := os.WriteFile(filepath.Join(dir, Metadata), signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cache.Ready() != nil || !slices.Equal(cache.InstalledHighlights(), []Highlight{note}) {
+		t.Fatal("did not retain installed notes offline")
+	}
+	edited := bytes.Replace(signed, []byte("Compact inbox"), []byte("Edited"), 1)
+	if err := os.WriteFile(filepath.Join(dir, installedMetadata), edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cache.InstalledHighlights() != nil {
+		t.Fatal("displayed unverified notes")
+	}
+
+	// A fresh installation learns the same notes from the public feed.
+	client.Transport = transport(func(*http.Request) (*http.Response, error) { return response(signed), nil })
+	if ready, err := cache.Prepare(t.Context()); err != nil || ready != nil || !slices.Equal(cache.InstalledHighlights(), []Highlight{note}) {
+		t.Fatal("failed to restore notes for a manual install", err)
+	}
+	Version = "1.0.0"
+	if cache.InstalledHighlights() != nil {
+		t.Fatal("showed notes from a different version")
 	}
 }
 

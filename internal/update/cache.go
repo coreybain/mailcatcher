@@ -49,8 +49,19 @@ func (c *Cache) file(name string) (*os.File, error) {
 	return f, nil
 }
 
-func (c *Cache) cached() (*Release, error) {
-	f, err := c.file(Metadata)
+const installedMetadata = "installed-release.json"
+
+// Only display highlights from the signed record for this exact installation.
+func (c *Cache) InstalledHighlights() []Highlight {
+	r, err := c.cached(installedMetadata)
+	if err != nil || r.Version != Version {
+		return nil
+	}
+	return r.Highlights
+}
+
+func (c *Cache) cached(name string) (*Release, error) {
+	f, err := c.file(name)
 	if err != nil {
 		return nil, err
 	}
@@ -75,11 +86,16 @@ func (c *Cache) has(r *Release) bool {
 // Ready is deliberately local. A partial, stale or tampered download is
 // never offered, and a later Prepare can repair it.
 func (c *Cache) Ready() *Release {
-	r, err := c.cached()
+	r, err := c.cached(Metadata)
 	if err != nil {
 		return nil
 	}
 	if !r.Available {
+		// After restart the staged release is now installed. Retain its notes
+		// even if the next check is offline or automatic downloads are off.
+		if r.Version == Version {
+			os.Rename(filepath.Join(c.dir, Metadata), filepath.Join(c.dir, installedMetadata))
+		}
 		c.clear()
 		return nil
 	}
@@ -101,6 +117,10 @@ func (c *Cache) Prepare(ctx context.Context) (*Release, error) {
 	}
 	if !r.Available {
 		c.clear()
+		if r.Version == Version {
+			// A manual installation has no staged download to promote.
+			return nil, c.saveManifest(installedMetadata, r)
+		}
 		return nil, nil
 	}
 	if !c.has(r) {
@@ -115,9 +135,16 @@ func (c *Cache) Prepare(ctx context.Context) (*Release, error) {
 	}
 	// Publish the signed record last. A crash between renames leaves no
 	// matching pair and Ready will suppress the action.
+	if err := c.saveManifest(Metadata, r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (c *Cache) saveManifest(name string, r *Release) error {
 	tmp, err := os.CreateTemp(c.dir, ".manifest-*")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(r.envelope)
@@ -125,18 +152,15 @@ func (c *Cache) Prepare(ctx context.Context) (*Release, error) {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(c.dir, Metadata))
+		err = os.Rename(tmp.Name(), filepath.Join(c.dir, name))
 	}
-	if err != nil {
-		return nil, err
-	}
-	return r, nil
+	return err
 }
 
 // ForInstall re-verifies into a fresh private file. Installation never uses
 // the mutable cache path or a version other than the one the user selected.
 func (c *Cache) ForInstall(version string) (string, error) {
-	r, err := c.cached()
+	r, err := c.cached(Metadata)
 	if err != nil || !r.Available || r.Version != version {
 		return "", errors.New("that version is no longer ready, check for updates again")
 	}

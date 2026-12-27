@@ -14,12 +14,13 @@ import (
 )
 
 type appStatus struct {
-	Current    string             `json:"current"`
-	Configured bool               `json:"configured"`
-	Ready      string             `json:"ready,omitempty"`
-	Repository string             `json:"repository,omitempty"`
-	Highlights []update.Highlight `json:"highlights,omitempty"`
-	Error      string             `json:"error,omitempty"`
+	Current             string             `json:"current"`
+	Configured          bool               `json:"configured"`
+	Ready               string             `json:"ready,omitempty"`
+	Repository          string             `json:"repository,omitempty"`
+	Highlights          []update.Highlight `json:"highlights,omitempty"`
+	InstalledHighlights []update.Highlight `json:"installedHighlights,omitempty"`
+	Error               string             `json:"error,omitempty"`
 }
 
 // This private protocol keeps networking, verification and release selection
@@ -53,6 +54,7 @@ func performUpdate(args []string, status *appStatus) (func() error, error) {
 		}
 		return nil, update.ErrDisabled
 	}
+	status.Repository = update.Repository
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return nil, err
@@ -78,9 +80,9 @@ func performUpdate(args []string, status *appStatus) (func() error, error) {
 	default:
 		err = errors.New("invalid app update request")
 	}
+	status.InstalledHighlights = cache.InstalledHighlights()
 	if release != nil {
 		status.Ready = release.Version
-		status.Repository = update.Repository
 		status.Highlights = release.Highlights
 	}
 	return nil, err

@@ -14,6 +14,7 @@ struct MacUpdateTests {
         defer { preferences.removePersistentDomain(forName: suite) }
         let data = Data("""
         {"current":"1.0.0","configured":true,"ready":"1.1.0","repository":"Example/Updates",
+         "installedHighlights":[{"title":"Inbox","detail":"Scan compact rows."}],
          "highlights":[{"title":"Mail alerts","detail":"Open a message.","symbol":"bell"}]}
         """.utf8)
         let cached = try JSONDecoder().decode(UpdateReport.self, from: data)
@@ -26,6 +27,8 @@ struct MacUpdateTests {
 
         await updates.start()
         #expect(updates.issue == "Offline")
+        #expect(updates.installed?.notesURL?.lastPathComponent == "v1.0.0")
+        #expect(updates.installed?.highlights.map(\.title) == ["Inbox"])
         #expect(updates.ready?.notesURL?.absoluteString == "https://github.com/Example/Updates/releases/tag/v1.1.0")
         #expect(updates.ready?.highlights == [UpdateHighlight(title: "Mail alerts", detail: "Open a message.", symbol: "bell")])
 
@@ -95,6 +98,7 @@ struct MacUpdateTests {
         await updates.install(version: "1.1.0")
         #expect(commands == [.status])
         #expect(!updates.configured)
+        #expect(updates.installed == nil)
         #expect(updates.ready == nil)
         #expect(updates.phase == .idle)
     }

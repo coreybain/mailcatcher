@@ -23,7 +23,7 @@ For an iPhone, open the project in Xcode, choose your development team under Sig
 
 ## Update Mailcatcher on Mac
 
-Mailcatcher checks GitHub Releases when it opens and about every six hours while it runs. It downloads and verifies new versions in the background. Click **Update ready** at the bottom of the inbox sidebar to read the highlights without leaving your email. **Full notes** opens the matching release on GitHub. Close the popover to keep working or choose **Restart & Update** to install that version. You can also read the notes and restart from **Settings → Updates**.
+Build with `make mac-updating` to follow public Mailcatcher releases. Mailcatcher checks GitHub Releases when it opens and about every six hours while it runs. It downloads and verifies new versions in the background. Click **Update ready** at the bottom of the inbox sidebar to read the highlights without leaving your email. **Full notes** opens the matching release on GitHub. Close the popover to keep working or choose **Restart & Update** to install that version. After restarting, choose **Mailcatcher → What’s New in Mailcatcher…** to read the installed version’s highlights again.
 
 Choose **Mailcatcher → Check for Updates…** to check now and download any available update. **Settings → Updates** shows the installed version, the last successful check and any problems. Failed background checks leave your inbox undisturbed.
 

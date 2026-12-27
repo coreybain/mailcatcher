@@ -20,6 +20,7 @@ struct UpdateReport: Decodable, Sendable {
     var ready: String?
     var repository: String?
     var highlights: [UpdateHighlight]?
+    var installedHighlights: [UpdateHighlight]?
     var error: String?
 }
 
@@ -29,17 +30,17 @@ struct UpdateHighlight: Decodable, Sendable, Equatable {
     var symbol: String?
 }
 
-struct ReadyUpdate: Sendable, Equatable {
+struct ReleaseNotes: Sendable, Equatable {
     let version: String
     let highlights: [UpdateHighlight]
     let notesURL: URL?
 
-    init(version: String, report: UpdateReport) {
+    init(version: String, highlights: [UpdateHighlight]?, repository: String?) {
         self.version = version
-        highlights = Array((report.highlights ?? []).prefix(3))
+        self.highlights = Array((highlights ?? []).prefix(3))
         // The helper supplies the pinned repository. Never follow a link
         // from release prose, or link a cached download to /latest.
-        notesURL = report.repository.flatMap { repository in
+        notesURL = repository.flatMap { repository in
             URL(string: "https://github.com")?.appending(path: "\(repository)/releases/tag/v\(version)")
         }
     }
@@ -85,7 +86,8 @@ final class MacUpdates {
     private(set) var current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
     private(set) var configured = false
     private(set) var phase: Phase = .loading
-    private(set) var ready: ReadyUpdate?
+    private(set) var ready: ReleaseNotes?
+    private(set) var installed: ReleaseNotes?
     private(set) var lastCheck: Date?
     private(set) var checkedThisSession = false
     private(set) var issue: String?
@@ -138,8 +140,10 @@ final class MacUpdates {
     private func accept(_ report: UpdateReport) {
         if !report.current.isEmpty { current = report.current }
         configured = report.configured
+        installed = configured ? ReleaseNotes(version: current, highlights: report.installedHighlights,
+                                              repository: report.repository) : nil
         if configured, report.error == nil, let version = report.ready, !version.isEmpty, version != current {
-            ready = ReadyUpdate(version: version, report: report)
+            ready = ReleaseNotes(version: version, highlights: report.highlights, repository: report.repository)
         } else {
             ready = nil
         }

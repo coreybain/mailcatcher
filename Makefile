@@ -6,9 +6,9 @@ BIN ?= $(CURDIR)/build/mcatch
 OUT ?= dist
 MAC_BUILD ?= build/apple
 APP_VERSION ?= $(shell awk '/^MARKETING_VERSION =/ {print $$3; exit}' apple/App.xcconfig)
-STAMP := -X mailcatcher/internal/update.Version=$(APP_VERSION) -X mailcatcher/internal/update.Repository=$(UPDATE_REPO) -X mailcatcher/internal/update.PublicKey=$(UPDATE_PUBLIC_KEY)
+STAMP = -X mailcatcher/internal/update.Version=$(APP_VERSION) -X mailcatcher/internal/update.Repository=$(UPDATE_REPO) -X mailcatcher/internal/update.PublicKey=$(UPDATE_PUBLIC_KEY)
 
-.PHONY: build test smoke fleet mac ios testflight android apple-test android-test notifications-test demo release release-key release-notarized
+.PHONY: build test smoke fleet mac mac-updating ios testflight android apple-test android-test notifications-test demo release release-key release-notarized
 
 build:
 	$(GO) build -trimpath -ldflags '$(STAMP)' -o "$(BIN)" ./cmd/mcatch
@@ -46,6 +46,11 @@ fleet:
 		done; \
 	done
 	cd "$(OUT)" && shasum -a 256 mcatch-* > SHA256SUMS
+
+# Use the public feed without requiring access to the release signing key.
+mac-updating: UPDATE_REPO = coreybain/mailcatcher
+mac-updating: UPDATE_PUBLIC_KEY = $(shell cat docs/release.pub)
+mac-updating: docs/release.pub mac
 
 mac: build
 	$(XCB) -destination 'platform=macOS,arch=arm64' -derivedDataPath "$(MAC_BUILD)" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- MARKETING_VERSION="$(APP_VERSION)" MCATCH_BINARY="$(BIN)" build

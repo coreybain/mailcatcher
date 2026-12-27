@@ -38,7 +38,7 @@ struct SidebarUpdate: View {
 private struct UpdatePopover: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(MacUpdates.self) private var updates
-    let release: ReadyUpdate
+    let release: ReleaseNotes
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

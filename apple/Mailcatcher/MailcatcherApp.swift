@@ -43,6 +43,8 @@ struct MailcatcherApp: App {
         .commands {
             SidebarCommands()
             CommandGroup(after: .appInfo) {
+                Button("What’s New in Mailcatcher…") { showSettings(.updates) }
+                    .disabled(application.updates.installed == nil)
                 Button("Check for Updates…") {
                     showSettings(.updates)
                     Task { await application.updates.check() }

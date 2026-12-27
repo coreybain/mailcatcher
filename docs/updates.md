@@ -4,7 +4,7 @@ A single stable release can update the Apple silicon Mac app and the Mac and Lin
 
 ## What users see
 
-- On Mac, Mailcatcher checks at launch and about every six hours. Once the download passes verification, click **Update ready** in the sidebar to see the version and highlights. **Full notes** opens the GitHub release for that version. Close the popover to keep reading or choose **Restart & Update**. **Settings → Updates** also shows the notes and lets you check manually or turn off automatic downloads. Turning off the switch leaves a previously verified update available.
+- On Mac, Mailcatcher checks at launch and about every six hours. Once the download passes verification, click **Update ready** in the sidebar to see the version and highlights. **Full notes** opens the GitHub release for that version. Close the popover to keep reading or choose **Restart & Update**. **Mailcatcher → What’s New in Mailcatcher…** opens the highlights for your installed version. **Settings → Updates** shows both the installed and pending versions, with a separate **Full notes** link for each. You can also check manually or turn off automatic downloads. Turning off the switch leaves a previously verified update available.
 - A listener or relay checks on a schedule only after an administrator opts it in. It restarts if the signed release is newer and the current service passes its checks. A listener defers if it sees an active private run. A restart can still interrupt ordinary SMTP connections or a run started just after the check. See [service commands and timing](service.md#update-a-service).
 - A development build without a release source never contacts GitHub. To enroll an existing installation, install one build that contains the repository and verification key. No changes to pairing or inbox storage are required.
 
@@ -13,12 +13,12 @@ A single stable release can update the Apple silicon Mac app and the Mac and Lin
 The [GitHub downloads](https://github.com/coreybain/mailcatcher/releases/latest) already include the repository and verification key. A local build can follow the same releases using only the [public key](release.pub). From a checkout of the release tag, run the following commands.
 
 ```sh
-make mac UPDATE_REPO=coreybain/mailcatcher UPDATE_PUBLIC_KEY="$(cat docs/release.pub)"
+make mac-updating
 mkdir -p ~/Applications
 ditto -x -k dist/Mailcatcher-macOS-arm64.zip ~/Applications/
 ```
 
-Use an empty destination for the first install. Keep the name `Mailcatcher.app`. Running `make mac` without the two update settings builds a local development copy with update checks disabled.
+Use an empty destination for the first install. Keep the name `Mailcatcher.app`. The `mac-updating` target uses the public Mailcatcher repository and the checked-in verification key. For a development copy with update checks disabled, run `make mac` without update settings.
 
 ## Write release notes
 
@@ -36,7 +36,7 @@ Longer explanations and links go here.
 
 Use one to three single-line bullets under `## Highlights`. Give each a unique bold title of up to 40 characters and a plain-text description of up to 110. The optional comment names an SF Symbol. Mailcatcher uses a sparkle if the symbol is missing or unavailable. Start another heading before the rest of the notes.
 
-The packager signs the highlights with the download metadata. They remain readable offline. If the file is absent, the popover still shows the version, GitHub link and restart button. A malformed highlights section stops packaging so you can fix the draft.
+The packager signs the highlights with the download metadata. After a restart, Mailcatcher keeps the signed notes for the installed version and removes the ZIP. A manual install gets the same notes when it checks GitHub while that version is the latest. If the cache is empty, **Full notes** still opens the matching tag. If the file is absent, the popover still shows the version, GitHub link and restart button. A malformed highlights section stops packaging so you can fix the draft.
 
 ## Package a release
 
