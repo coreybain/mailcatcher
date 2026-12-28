@@ -87,7 +87,7 @@ func (s *Store) Edits(device string, receipts map[string]string) ([]TagEdit, err
 				}
 			}
 		}
-		cutoff := s.now().Add(-s.retention)
+		cutoff := s.now().Add(-s.Retention())
 		cur := bucket.Cursor()
 		for id, _ := cur.First(); id != nil && len(edits) < 32; id, _ = cur.Next() {
 			var pending queuedTagEdit

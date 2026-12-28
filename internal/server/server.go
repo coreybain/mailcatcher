@@ -20,6 +20,7 @@ import (
 	"mailcatcher/internal/model"
 	"mailcatcher/internal/push"
 	"mailcatcher/internal/store"
+	"mailcatcher/internal/update"
 )
 
 type Config struct {
@@ -27,11 +28,14 @@ type Config struct {
 	Relay                            bool
 	Retention                        time.Duration
 	Push                             push.Sender
+	Manage                           Management // nil unless this is the installed listener
+	version                          string
 }
 type Server struct {
 	cfg           Config
 	db            *store.Store
 	owner         string
+	link          *webbuildrLink
 	ctx           context.Context
 	cancel        context.CancelFunc
 	mu            sync.Mutex
@@ -49,6 +53,11 @@ type Server struct {
 	polling       map[string]bool
 	deliveries    chan delivery
 	pushRetries   chan struct{}
+	ports         projectPorts
+	sims          simulations
+	fleet         fleetWork
+	commands      map[string]*remoteCommand // by workstation ID, on a relay
+	pollers       map[string]chan struct{}
 }
 
 func Open(cfg Config) (*Server, error) {
@@ -57,6 +66,9 @@ func Open(cfg Config) (*Server, error) {
 	}
 	if cfg.Retention == 0 {
 		cfg.Retention = 24 * time.Hour
+	}
+	if cfg.version == "" {
+		cfg.version = update.Version
 	}
 	if cfg.Cert != "" && cfg.Key == "" || cfg.Cert == "" && cfg.Key != "" {
 		return nil, errors.New("specify both TLS certificate and key")
@@ -99,9 +111,26 @@ func Open(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, db: db, owner: owner, network: network, runs: map[string]*run{}, requests: map[string]*pairing{}, devices: map[string]Device{}, wake: make(chan struct{}, 1), retire: make(chan struct{}, 1)}
-	for key, dst := range map[string]any{"devices": &s.devices, "upstream": &s.syncer.config} {
+	s := &Server{cfg: cfg, db: db, owner: owner, network: network, runs: map[string]*run{}, requests: map[string]*pairing{}, devices: map[string]Device{}, wake: make(chan struct{}, 1), retire: make(chan struct{}, 1), ports: projectPorts{open: map[int]*projectPort{}, failed: map[int]bool{}}, commands: map[string]*remoteCommand{}, pollers: map[string]chan struct{}{}}
+	s.fleet.started = time.Now().UTC()
+	if cfg.Relay {
+		s.link, err = readWebbuildrLink(cfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for key, dst := range map[string]any{"devices": &s.devices, "upstream": &s.syncer.config, commandsKey: &s.commands} {
 		if err := s.db.Load(key, dst); err != nil && !errors.Is(err, store.ErrMissing) {
+			return nil, err
+		}
+	}
+	if s.syncer.config.Paused {
+		s.syncer.state = "paused"
+	} else if s.syncer.config.Token != "" {
+		s.syncer.state = "connecting"
+	}
+	if !cfg.Relay {
+		if err := s.loadFleetWork(); err != nil {
 			return nil, err
 		}
 	}
@@ -146,9 +175,11 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	})
 	if s.smtp != nil {
-		s.wg.Go(func() { done <- capture.Serve(s.smtp, s.deliver("", "", "")) })
+		s.wg.Go(func() { done <- capture.Serve(s.smtp, s.deliverMain()) })
 		s.wg.Go(s.syncLoop)
 		s.wg.Go(s.retireLoop)
+		s.wg.Go(s.commandLoop)
+		s.updatePorts()
 	} else {
 		for range 4 {
 			s.wg.Go(s.pushLoop)
@@ -167,6 +198,8 @@ func (s *Server) Serve(ctx context.Context) error {
 			if e := s.db.Prune(); e != nil {
 				log.Printf("retention: %v", e)
 			}
+			s.updatePorts()
+			s.saveToday()
 			s.mu.Lock()
 			s.expireLocked()
 			s.mu.Unlock()
@@ -189,18 +222,29 @@ func (s *Server) close() {
 		r.listener.Close()
 	}
 	s.mu.Unlock()
+	s.ports.mu.Lock()
+	s.updatePortsLocked(nil, nil)
+	s.ports.mu.Unlock()
+	s.sims.mu.Lock()
+	s.stopSimulationLocked()
+	s.sims.mu.Unlock()
 	s.wg.Wait()
+	s.saveToday()
 	if err := s.db.Close(); err != nil {
 		log.Printf("database close: %v", err)
 	}
 }
 func (s *Server) deliver(id, project, name string) func(*model.Message) error {
+	return s.deliverRun(id, project, name, 0)
+}
+func (s *Server) deliverRun(id, project, name string, number int) func(*model.Message) error {
 	return func(m *model.Message) error {
 		m.CapturedAt = time.Now().UTC()
 		m.ID = store.NewID(m.CapturedAt)
 		m.Workstation = s.cfg.Name
 		m.Run = id
 		m.RunName = name
+		m.RunNumber = number
 		if project != "" {
 			m.Project = project
 		}
@@ -211,6 +255,7 @@ func (s *Server) deliver(id, project, name string) func(*model.Message) error {
 		err := s.db.Insert(m, "", 1, s.syncer.config.Token != "")
 		s.syncer.mu.RUnlock()
 		if err == nil {
+			s.countToday(m.CapturedAt)
 			s.notify()
 		}
 		return err
@@ -241,8 +286,12 @@ func decode(w http.ResponseWriter, r *http.Request, target any, max int64) bool 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", s.allow("reader", s.status))
+	mux.HandleFunc("PUT /v1/projects", s.allow("reader", s.editProject))
+	mux.HandleFunc("POST /v1/projects/assign", s.allow("reader", s.assignProject))
+	mux.HandleFunc("POST /v1/projects/action", s.allow("reader", s.projectAction))
 	mux.HandleFunc("GET /v1/messages", s.allow("reader agent", s.list))
 	mux.HandleFunc("GET /v1/messages/{id}", s.allow("reader agent", s.detail))
+	mux.HandleFunc("POST /v1/messages/{id}/images", s.allow("reader", s.images))
 	mux.HandleFunc("PATCH /v1/messages/{id}", s.allow("reader agent", s.editTags))
 	mux.HandleFunc("POST /v1/pair", s.requestPair)
 	mux.HandleFunc("GET /v1/pair/{id}", s.pollPair)
@@ -251,6 +300,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/devices", s.allow("reader", s.listDevices))
 	mux.HandleFunc("DELETE /v1/devices/{id}", s.allow("", s.revoke))
 	if s.cfg.Relay {
+		if s.link != nil {
+			mux.HandleFunc("GET /v1/webbuildr/{id}", s.webbuildrPair)
+			mux.HandleFunc("POST /v1/webbuildr/{id}", s.webbuildrPair)
+		}
 		mux.HandleFunc("PUT /v1/push/{installationId}", s.allow("reader", s.managePush))
 		mux.HandleFunc("DELETE /v1/push/{installationId}", s.allow("reader", s.managePush))
 		mux.HandleFunc("GET /v1/push/{installationId}/events", s.allow("reader", s.liveEvents))
@@ -260,15 +313,21 @@ func (s *Server) routes() http.Handler {
 	} else {
 		mux.HandleFunc("POST /v1/runs", s.startRun)
 		mux.HandleFunc("DELETE /v1/runs/{id}", s.allow("agent", s.deleteRun))
+		mux.HandleFunc("PUT /v1/listener/uploads", s.allow("", s.setUploads))
 		mux.HandleFunc("POST /v1/listener/pair", s.allow("", s.connect))
 		mux.HandleFunc("DELETE /v1/listener/pair", s.allow("", s.disconnect))
 	}
+	s.analysisRoutes(mux)
+	s.libraryRoutes(mux)
+	s.fleetRoutes(mux)
+	s.simulationRoutes(mux)
+	s.fixRoutes(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		// A local API is for native clients. Never allow a web page to create
 		// runs or request approval on the developer's behalf.
-		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || r.Method == "HEAD" {
+		if !s.agentRoute(r) && (r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || r.Method == "HEAD") {
 			fail(w, 403, "native clients only")
 			return
 		}
@@ -298,7 +357,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, d Device) {
 			return
 		}
 	}
-	list, err := s.db.List(store.Query{Project: q.Get("project"), Experiment: q.Get("experiment"), Run: id, Tags: tags, Limit: n})
+	list, err := s.db.List(store.Query{Project: q.Get("project"), Experiment: q.Get("experiment"), Run: id, Tags: tags, Limit: n, Cleared: d.Role == "agent"})
 	if err != nil {
 		fail(w, 500, "cannot read messages")
 		return
@@ -314,6 +373,11 @@ func result(w http.ResponseWriter, m *model.Message, err error) {
 		fail(w, 500, "cannot access message")
 		return
 	}
+	if m.Images > 0 && m.ImageHosts == nil {
+		preview := capture.Preview(m, nil)
+		m.ImageHosts, m.HTML = preview.ImageHosts, preview.HTML
+	}
+	capture.Dress(m)
 	respond(w, 200, m)
 }
 func (d Device) scope() string {
@@ -352,6 +416,7 @@ func (s *Server) editTags(w http.ResponseWriter, r *http.Request, d Device) {
 
 type run struct {
 	id       string
+	number   int
 	expiry   time.Time
 	listener net.Listener
 }
@@ -378,15 +443,21 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "cannot allocate SMTP port")
 		return
 	}
+	number, err := s.nextRunNumber(request.Project)
+	if err != nil {
+		l.Close()
+		fail(w, 500, "could not number this run")
+		return
+	}
 	id := store.Random(12)
 	token := store.Random(32)
-	s.runs[token] = &run{id: id, expiry: time.Now().Add(4 * time.Hour), listener: l}
+	s.runs[token] = &run{id: id, number: number, expiry: time.Now().Add(4 * time.Hour), listener: l}
 	s.wg.Go(func() {
-		if e := capture.Serve(l, s.deliver(id, request.Project, request.Name)); e != nil {
+		if e := capture.Serve(l, s.deliverRun(id, request.Project, request.Name, number)); e != nil {
 			log.Printf("run %s listener stopped: %v", id, e)
 		}
 	})
-	respond(w, 201, object{"id": id, "token": token, "smtpHost": "127.0.0.1", "smtpPort": l.Addr().(*net.TCPAddr).Port})
+	respond(w, 201, object{"id": id, "token": token, "smtpHost": "127.0.0.1", "smtpPort": l.Addr().(*net.TCPAddr).Port, "runNumber": number})
 }
 func (s *Server) deleteRun(w http.ResponseWriter, r *http.Request, d Device) {
 	s.mu.Lock()

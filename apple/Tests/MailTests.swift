@@ -102,3 +102,32 @@ func incompleteInspectionBlocksLinkAssertions(_ rule: String) throws {
     let failed = pair.checks(for: a, reference: "").filter { !$0.passed }.map(\.label)
     #expect(failed == ["One link", "HTTPS links"])
 }
+
+@Test func fleetCombinesOnlyThisMacOnItsOwnRelay() throws {
+    func decode(_ json: String) throws -> ServiceStatus {
+        try Client.decoder().decode(ServiceStatus.self, from: Data(json.utf8))
+    }
+    let relay = try #require(URL(string: "https://fleet.example.test/"))
+    let listener = try decode(#"{"mode":"listener","name":"M1-Macbook.local","uploaderID":"up","relayURL":"https://fleet.example.test","relayState":"paused"}"#)
+    let status = try decode(#"{"mode":"relay","name":"Fleet","deviceID":"me","workstations":[{"id":"up","name":"M1 Macbook","pending":2},{"id":"twin","name":"M1 Macbook"}],"readers":[{"id":"me","name":"My reader"},{"id":"other","name":"M1 Macbook"}]}"#)
+    let paired = try #require(status.localUploader(for: listener, relay: relay))
+    let rows = FleetDevice.rows(status: status, local: paired, paused: true, reachable: true)
+    #expect(rows.map(\.id) == ["up", "twin", "other"])
+    #expect(rows[0].current && rows[0].uploader && rows[0].reader?.id == "me")
+    #expect(rows[0].summary == "Uploads paused")
+    #expect(rows[0].station.pending == 2)
+    #expect(rows[1].reader == nil && !rows[1].paused && !rows[1].current)
+    #expect(!rows[2].uploader && !rows[2].current)
+    let other = try #require(URL(string: "https://another.example.test"))
+    #expect(status.localUploader(for: listener, relay: other) == nil)
+    #expect(FleetDevice.rows(status: status, local: nil, paused: false, reachable: true).count == 4)
+}
+
+@Test func legacyFleetRecognizesLocalHostnameOnlyWhenUnique() throws {
+    let relay = try #require(URL(string: "https://fleet.example.test"))
+    let listener = try Client.decoder().decode(ServiceStatus.self, from: Data(#"{"mode":"listener","name":"M1-Macbook.local","relayURL":"https://fleet.example.test","relayState":"connected"}"#.utf8))
+    let status = try Client.decoder().decode(ServiceStatus.self, from: Data(#"{"mode":"relay","name":"Fleet","deviceID":"me","workstations":[{"id":"up","name":"M1 Macbook"}],"readers":[{"id":"me","name":"M1 Macbook"}]}"#.utf8))
+    #expect(status.localUploader(for: listener, relay: relay)?.id == "up")
+    let duplicate = try Client.decoder().decode(ServiceStatus.self, from: Data(#"{"mode":"relay","name":"Fleet","deviceID":"me","workstations":[{"id":"up","name":"M1 Macbook"},{"id":"other","name":"M1 Macbook"}],"readers":[{"id":"me","name":"M1 Macbook"}]}"#.utf8))
+    #expect(duplicate.localUploader(for: listener, relay: relay) == nil)
+}

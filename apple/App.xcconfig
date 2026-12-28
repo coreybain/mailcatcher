@@ -1,15 +1,16 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.spiritdevs.Mailcatcher
 PRODUCT_NAME = Mailcatcher
-MARKETING_VERSION = 0.2.2
+MARKETING_VERSION = 0.3.0
 MARKETING_VERSION[sdk=iphone*] = 0.1.0
 CURRENT_PROJECT_VERSION = 2
-CURRENT_PROJECT_VERSION[sdk=macosx*] = 6
+CURRENT_PROJECT_VERSION[sdk=macosx*] = 13
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx
 TARGETED_DEVICE_FAMILY = 1,2
 SUPPORTS_MACCATALYST = NO
 MACOSX_DEPLOYMENT_TARGET = 14.0
 IPHONEOS_DEPLOYMENT_TARGET = 17.0
 GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = FleetInfo.plist
 INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*] = YES
 INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*] = YES

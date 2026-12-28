@@ -48,6 +48,10 @@ _Avoid_: Inbox, session
 An issue that Mailcatcher identified in one captured message. A finding includes the affected part and a suggested fix.
 _Avoid_: Failed test
 
+**Fix request**:
+A note that points an agent at one part of a captured email and says what to change. It keeps the part, a picture and the facts about the email after the email expires.
+_Avoid_: Ticket, feedback, comment
+
 **Test assertion**:
 A condition an agent or developer explicitly asks Mailcatcher to check, such as whether a receipt contains the expected amount.
 _Avoid_: Delivery confirmation

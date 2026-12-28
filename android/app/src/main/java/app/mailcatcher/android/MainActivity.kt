@@ -29,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -144,7 +145,10 @@ private fun emulatorAddress(): String {
 }
 
 @Composable private fun PairScreen(model: InboxModel) {
-    var server by rememberSaveable { mutableStateOf(emulatorAddress()) }
+    val configured = BuildConfig.FLEET_URL
+    val browser = LocalUriHandler.current
+    var useWebbuildr by rememberSaveable { mutableStateOf(configured.isNotEmpty() || emulatorAddress().isBlank()) }
+    var server by rememberSaveable { mutableStateOf(configured.ifBlank { emulatorAddress() }) }
     var name by rememberSaveable { mutableStateOf(Build.MODEL) }
     var useToken by rememberSaveable { mutableStateOf(false) }
     var token by remember { mutableStateOf("") }
@@ -159,18 +163,32 @@ private fun emulatorAddress(): String {
         Text(if (code != null) "Confirm this phone" else "Connect your inbox",
             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
         if (code != null) {
-            Hint("On a paired Mac or phone, open Devices and approve $name if the codes match.")
+            val login = model.signIn
+            Hint(if (login != null) "Compare this code in Webbuildr before approving $name."
+                else "On a paired Mac or phone, open Devices and approve $name if the codes match.")
             Text(code, fontFamily = FontFamily.Monospace, fontSize = 36.sp, letterSpacing = 5.sp, color = colors.primary)
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Hint("Waiting for approval. This code expires in two minutes.")
+            if (login != null) {
+                var opened by rememberSaveable(login) { mutableStateOf(false) }
+                fun open() { runCatching { browser.openUri(login) } }
+                LaunchedEffect(login) { if (!opened) { opened = true; open() } }
+                Hint("Return here after approval. Your code expires in ten minutes.")
+                Button(onClick = { open() }) { Text("Return to Webbuildr") }
+            } else Hint("Waiting for approval. This code expires in two minutes.")
             OutlinedButton(onClick = model::cancelPair) { Text("Cancel") }
             return@Column
         }
-        Hint(if (useToken) "Use the token for a listener or relay you control."
-            else "Enter your relay address. A paired Mac or phone will ask you to approve this device.")
-        OutlinedTextField(server, { server = it }, singleLine = true, enabled = !model.busy, label = { Text("Server address") },
-            placeholder = { Text("https://mail.example.com") }, modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        Hint(when {
+            useWebbuildr && configured.isNotBlank() -> "Sign in with your invited email and compare the codes."
+            useWebbuildr -> "Paste the fleet address from a trusted reader’s Fleet map."
+            useToken -> "Use the token for a listener or relay you control."
+            else -> "A paired Mac or phone will ask you to approve this device."
+        })
+        if (!useWebbuildr || configured.isBlank()) {
+            OutlinedTextField(server, { server = it }, singleLine = true, enabled = !model.busy,
+                label = { Text("Fleet address") }, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        }
         if (useToken) {
             OutlinedTextField(token, { token = it }, singleLine = true, enabled = !model.busy, label = { Text("Access token") },
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -180,13 +198,19 @@ private fun emulatorAddress(): String {
                 label = { Text("Device name") }, modifier = Modifier.fillMaxWidth())
         }
         model.problem?.let { Hint(it, colors.error) }
-        Button(onClick = { model.connect(server, name, token.takeIf { useToken }) },
+        Button(onClick = { model.connect(server, name, token.takeIf { useToken }, useWebbuildr) },
             enabled = !model.busy && server.isNotBlank() && (if (useToken) token else name).isNotBlank(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             if (model.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else Text(if (useToken) "Connect" else "Request approval")
+            else Text(if (useWebbuildr) "Continue with Webbuildr" else if (useToken) "Connect" else "Request approval")
         }
-        TextButton(onClick = { useToken = !useToken; token = "" }, enabled = !model.busy, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+        TextButton(onClick = {
+            useWebbuildr = !useWebbuildr
+            useToken = false
+            token = ""
+            if (useWebbuildr && configured.isNotBlank()) server = configured
+        }, enabled = !model.busy) { Text(if (useWebbuildr) "Other connection options" else "Use Webbuildr") }
+        if (!useWebbuildr) TextButton(onClick = { useToken = !useToken; token = "" }, enabled = !model.busy, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text(if (useToken) "Pair with another device" else "Use an access token")
         }
     }
@@ -228,10 +252,9 @@ private fun emulatorAddress(): String {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             model.problem?.let { Hint(it, colors.error) }
-            if (model.fleet != null) {
+            if (model.approvals.isNotEmpty() || model.approvalError != null) {
                 Section("Pairing requests")
                 model.approvalError?.let { Hint(it, colors.error) }
-                if (model.approvals.isEmpty() && model.approvalError == null) Hint("No devices waiting for approval.")
                 model.approvals.forEach { request ->
                     OutlinedCard(onClick = { confirm = request }) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -247,6 +270,10 @@ private fun emulatorAddress(): String {
                 HorizontalDivider()
             }
             val fleet = model.fleet
+            if (fleet?.mode == "relay") {
+                FleetMap(fleet, model.offline, model.address)
+                HorizontalDivider()
+            }
             Section(fleet?.name?.ifBlank { "Server" } ?: "Server")
             InfoLine(if (fleet?.mode == "listener") "Listener" else "Relay", model.address)
             InfoLine("Last refreshed", model.savedAt?.localTime(true) ?: "Never")
@@ -255,16 +282,7 @@ private fun emulatorAddress(): String {
                 Hint("Recent mail stays on the server for ${fleet.retentionLabel}. Opened emails are cached here until they expire or the cache fills.")
                 if (fleet.pending > 0) Hint("${fleet.pending} waiting to upload", amber)
                 if (fleet.mode == "listener" || fleet.expiredUploads > 0) UploadHistory(fleet.expiredUploads)
-                if (fleet.workstations.isNotEmpty()) {
-                    HorizontalDivider()
-                    Section("Workstations")
-                    fleet.workstations.forEach {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            InfoLine(it.name, "Last sync ${it.sync?.localTime(true) ?: "unknown"}\nLast seen ${it.seen?.localTime(true) ?: "unknown"} · ${it.pending} pending")
-                            UploadHistory(it.expiredUploads)
-                        }
-                    }
-                }
+
             }
             HorizontalDivider()
             NotificationSwitch(model.newMail, { toggle(AlertKind.MAIL, it) }) {
@@ -308,8 +326,12 @@ private fun emulatorAddress(): String {
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text("Approve ${request.name}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Hint(if (request.role == "uploader") "This uploader can send mail to the relay."
-                        else "This reader can read and tag all mail, and approve other devices.")
+                    Hint(when (request.role) {
+                        "uploader" -> "This uploader can send mail to the relay."
+                        "reader" -> "This reader can read and tag all mail, and approve other devices."
+                        "fixer" -> "This agent can read fix requests and the emails they point to, and reply to them. Nothing else."
+                        else -> "Update Mailcatcher before you approve this. It does not know what this device can do."
+                    })
                     Text(request.code, fontFamily = FontFamily.Monospace, fontSize = 26.sp)
                     Text("Only approve if this code matches the one on the new device.")
                 }

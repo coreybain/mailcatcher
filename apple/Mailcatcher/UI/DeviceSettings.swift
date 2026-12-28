@@ -1,15 +1,19 @@
 import SwiftUI
 
-#if os(macOS)
-enum SettingsPage { case devices, updates }
-#endif
+enum SettingsPage {
+    case general, projects, devices, agents, local, updates
+}
 
 struct DeviceSettings: View {
     #if os(macOS)
     @Binding var page: SettingsPage
+    @Environment(MacUpdates.self) private var updates
     #endif
     @Environment(Mailbox.self) private var mailbox
+    @Environment(\.openURL) private var openURL
+    @AppStorage("MailcatcherFleetURL") private var fleetAddress = Bundle.main.object(forInfoDictionaryKey: "MailcatcherFleetURL") as? String ?? ""
     @State private var server = ""
+    @State private var manual = false
     @State private var token = ""
     @State private var useToken = false
     @State private var name = ""
@@ -20,132 +24,159 @@ struct DeviceSettings: View {
     @State private var disconnecting = false
 
     var body: some View {
-        #if os(macOS)
-        SheetFrame(title: "Settings") {
-            VStack(spacing: 0) {
-                Picker("Settings", selection: $page) {
-                    Text("Devices").tag(SettingsPage.devices)
-                    Text("Updates").tag(SettingsPage.updates)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .padding(.top, 12)
-                if page == .updates { MacUpdateSettings() }
-                else { devices }
+        settings
+            .task { await mailbox.refresh() }
+            .onAppear {
+                #if os(macOS)
+                name = Listener.computerName
+                #else
+                name = UIDevice.current.name
+                #endif
             }
+            .onDisappear {
+                connecting?.cancel()
+                token = ""
+            }
+            .alert("Disconnect this reader?", isPresented: $disconnecting) {
+                Button("Disconnect", role: .destructive) {
+                    Task {
+                        do { try await mailbox.disconnect() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the saved relay key and cached mail from this device. Your workstations will keep uploading.")
+            }
+            .alert("Approve device?", isPresented: Binding(get: { approval != nil }, set: { if !$0 { approval = nil } }), presenting: approval) { pair in
+                Button("Approve") {
+                    Task {
+                        do {
+                            try await mailbox.relay?.approve(pair)
+                            await mailbox.refresh()
+                            error = nil
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { pair in
+                let access = switch pair.role {
+                case "reader": "Read all recent mail and approve new devices."
+                case "uploader": "Upload mail from this workstation."
+                case "fixer": "Read fix requests and the emails they point to, and reply to them. Nothing else."
+                default: "Update Mailcatcher before you approve this. It does not know what this device can do."
+                }
+                Text("\(pair.name ?? "Device") · \(pair.role ?? "Unknown")\n\(access)\n\nOnly approve if the other device shows \(pair.code).")
+            }
+    }
+
+    private var settings: some View {
+        #if os(macOS)
+        TabView(selection: $page) {
+            Form {
+                NotificationSettings()
+                ImagePrivacySettings()
+            }
+            .tabItem { Label("General", systemImage: "gearshape") }
+            .tag(SettingsPage.general)
+
+            ProjectSettings()
+                .tabItem { Label("Projects", systemImage: "folder") }
+                .tag(SettingsPage.projects)
+
+            devices
+                .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }
+                .tag(SettingsPage.devices)
+
+            MacAgentSettings()
+                .tabItem { Label("Agents", systemImage: "hand.point.up.left") }
+                .tag(SettingsPage.agents)
+
+            LocalSettings(page: $page)
+                .tabItem { Label("This Mac", systemImage: "desktopcomputer") }
+                .tag(SettingsPage.local)
+
+            MacUpdateSettings()
+                .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
+                .tag(SettingsPage.updates)
+        }
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
+        .frame(width: 550, height: pageHeight)
+        .onChange(of: MacAgents.shared.wantsSettings, initial: true) {
+            if MacAgents.shared.wantsSettings { page = .agents; MacAgents.shared.wantsSettings = false }
         }
         #else
-        SheetFrame(title: "Devices") { devices }
+        SheetFrame(title: "Devices") {
+            devices.toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await mailbox.refresh() } }
+                        .disabled(mailbox.refreshing)
+                }
+            }
+        }
         #endif
     }
 
+    #if os(macOS)
+    private var pageHeight: CGFloat {
+        switch page {
+        case .general: 265
+        case .projects: mailbox.projects.contains(where: { $0 != "Unsorted" }) || !ProjectMatcher.suggestions(in: mailbox.messages).isEmpty ? 360 : 148
+        case .devices:
+            if mailbox.relay != nil { 540 } else { manual ? 340 : 260 }
+        case .agents: 600
+        case .local: 380
+        case .updates: updates.ready != nil || updates.installed?.highlights.isEmpty == false ? 410 : 320
+        }
+    }
+    #endif
+
     private var devices: some View {
         Form {
-            NotificationSettings()
-            #if os(macOS)
-            localSection
-            #endif
             if let relay = mailbox.relay {
-                relaySection(relay)
-                approvals
-                stations
+                if !mailbox.pending.isEmpty || mailbox.approvalError != nil { approvals }
+                FleetMapSection(relay: relay)
             } else {
                 connectionForm
             }
+            #if os(iOS)
+            NotificationSettings()
+            ImagePrivacySettings()
+            #endif
+            if let relay = mailbox.relay { relaySection(relay) }
             if let error {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
             }
         }
         .formStyle(.grouped)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await mailbox.refresh() } }
-                    .disabled(mailbox.refreshing)
-            }
-        }
-        .task { await mailbox.refresh() }
-        .onAppear {
-            #if os(macOS)
-            name = Host.current().localizedName ?? "My Mac"
-            #else
-            name = UIDevice.current.name
-            #endif
-        }
-        .onDisappear { connecting?.cancel() }
-        .alert("Disconnect this reader?", isPresented: $disconnecting) {
-            Button("Disconnect", role: .destructive) {
-                Task {
-                    do { try await mailbox.disconnect() }
-                    catch { self.error = error.localizedDescription }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This removes the saved relay key and cached mail from this device. Your workstations will keep uploading.")
-        }
-        .alert("Approve device?", isPresented: Binding(get: { approval != nil }, set: { if !$0 { approval = nil } }), presenting: approval) { pair in
-            Button("Approve") {
-                Task {
-                    do {
-                        try await mailbox.relay?.approve(pair)
-                        await mailbox.refresh()
-                        error = nil
-                    } catch { self.error = error.localizedDescription }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { pair in
-            let access = pair.role == "reader" ? "Read all recent mail and approve new devices." : "Upload mail from this workstation."
-            Text("\(pair.name ?? "Device") · \(pair.role ?? "Unknown")\n\(access)\n\nOnly approve if the other device shows \(pair.code).")
-        }
     }
-
-    #if os(macOS)
-    private var localSection: some View {
-        Section("This Mac") {
-            LabeledContent("SMTP", value: mailbox.nearby.status?.smtp ?? "127.0.0.1:1025").textSelection(.enabled)
-            HStack {
-                AvailabilityDot(active: mailbox.listening)
-                Text(mailbox.listening ? "Listening" : mailbox.starting ? "Starting" : "Offline")
-                Spacer()
-                if !mailbox.listening {
-                    Button("Retry") { Task { await mailbox.startListener() } }.disabled(mailbox.starting)
-                }
-            }
-            if let error = mailbox.nearby.error { Text(error).foregroundStyle(.secondary) }
-            if let state = mailbox.nearby.status?.relayState {
-                LabeledContent("Upload", value: state.capitalized)
-            }
-            if let address = mailbox.nearby.status?.relayURL, !address.isEmpty {
-                LabeledContent("Destination", value: address).textSelection(.enabled)
-            }
-            if let count = mailbox.nearby.status?.pending, count > 0 {
-                LabeledContent("Waiting to sync", value: "\(count)")
-            }
-            ExpiredUploads(count: mailbox.nearby.status?.expiredUploads)
-            if mailbox.usesSystemListener || (!mailbox.listening && !mailbox.starting) {
-                SystemListenerPairing()
-            } else if let local = mailbox.local, mailbox.listening {
-                UploadSettings(local: local, name: $name)
-            }
-        }
-    }
-    #endif
 
     private func relaySection(_ client: Client) -> some View {
-        Section("Relay") {
-            Text(client.base.absoluteString).textSelection(.enabled)
+        Section {
             if let error = mailbox.fleet.error { Text(error).foregroundStyle(.orange) }
             ExpiredUploads(count: mailbox.fleet.status?.expiredUploads)
-            if let last = mailbox.fleet.lastRefresh {
-                LabeledContent("Last refresh") { Text(last, style: .relative) }
-            }
-            if let hours = mailbox.fleet.status?.retentionHours {
-                LabeledContent("Encrypted history", value: "\(hours) hours")
-            }
-            Button("Disconnect Reader", role: .destructive) { disconnecting = true }
+            #if os(macOS)
+            DisclosureGroup("Relay details") { relayDetails(client) }
+            #else
+            relayDetails(client)
+            #endif
+        } header: {
+            #if os(iOS)
+            Text("Relay")
+            #endif
         }
+    }
+
+    @ViewBuilder private func relayDetails(_ client: Client) -> some View {
+        Text(client.base.absoluteString).textSelection(.enabled)
+        if let last = mailbox.fleet.lastRefresh {
+            LabeledContent("Last refresh") { Text(last, style: .relative) }
+        }
+        if let hours = mailbox.fleet.status?.retentionHours {
+            LabeledContent("Encrypted history", value: "\(hours) hours")
+        }
+        Button("Disconnect Reader…", role: .destructive) { disconnecting = true }
     }
 
     private var approvals: some View {
@@ -166,47 +197,33 @@ struct DeviceSettings: View {
         }
     }
 
-    private var stations: some View {
-        Section("Workstations") {
-            if (mailbox.fleet.status?.workstations ?? []).isEmpty {
-                Text("No workstations have synced yet.").foregroundStyle(.secondary)
-            }
-            ForEach(mailbox.fleet.status?.workstations ?? []) { station in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label(station.name, systemImage: stationGlyph(station.name)).font(.headline)
-                        Spacer()
-                        AvailabilityDot(active: mailbox.online(deviceID: station.id))
-                    }
-                    if let date = station.lastSeen.flatMap(Client.date) {
-                        LabeledContent("Last seen", value: date.formatted())
-                    }
-                    if let date = station.lastSync.flatMap(Client.date) {
-                        LabeledContent("Last sync", value: date.formatted())
-                    } else { Text("No successful sync recorded.") }
-                    if let count = station.pending, count > 0 { Text("\(count) waiting to sync").foregroundStyle(.orange) }
-                    ExpiredUploads(count: station.expiredUploads)
-                    if !station.recent { Text("Offline or out of date. Some mail may still be on this workstation.").foregroundStyle(.secondary) }
-                }
-            }
-        }
-    }
-
     private var connectionForm: some View {
         Section {
-            TextField("https://relay.example.com", text: $server).addressInput().disabled(connecting != nil)
-            Picker("Connect with", selection: $useToken) {
-                Text("Approval").tag(false)
-                Text("Owner token").tag(true)
-            }.pickerStyle(.segmented).disabled(connecting != nil)
-            if useToken {
-                SecureField("Relay owner token", text: $token).disabled(connecting != nil)
-            } else {
-                TextField("Device name", text: $name).disabled(connecting != nil)
-            }
             if let request {
                 code(request)
-                Text("Compare this code on a paired device, then approve in Devices. The code expires after two minutes.").font(.callout)
+                if request.signIn != nil, let url = try? request.approvalURL() {
+                    Text("Compare the code in Webbuildr, then approve this reader. The request expires in ten minutes.")
+                    Link("Return to Webbuildr", destination: url)
+                } else {
+                    Text("Compare this code on a paired device, then approve in Devices within two minutes.")
+                }
+            } else {
+                if fleetAddress.isEmpty || manual {
+                    TextField("Fleet address", text: $server).addressInput()
+                        .disabled(connecting != nil)
+                }
+                if !manual || !useToken {
+                    TextField("Device name", text: $name).disabled(connecting != nil)
+                }
+                if manual {
+                    Picker("Connect with", selection: $useToken) {
+                        Text("Device approval").tag(false)
+                        Text("Owner token").tag(true)
+                    }.pickerStyle(.segmented).disabled(connecting != nil)
+                    if useToken {
+                        SecureField("Relay owner token", text: $token).disabled(connecting != nil)
+                    }
+                }
             }
             if connecting != nil {
                 HStack {
@@ -216,17 +233,31 @@ struct DeviceSettings: View {
                     Button("Cancel") { connecting?.cancel() }
                 }
             } else {
-                Button(useToken ? "Connect" : "Request Pairing") { connect() }
-                    .disabled(server.isEmpty || (useToken ? token.isEmpty : name.isEmpty))
+                Button(manual ? (useToken ? "Connect" : "Request Pairing") : "Continue with Webbuildr") { connect() }
+                    .disabled(destination.isEmpty || (manual && useToken ? token.isEmpty : name.isEmpty))
                     .buttonStyle(.borderedProminent)
+                Button(manual ? "Use Webbuildr" : "Other connection options") {
+                    if !manual && server.isEmpty { server = fleetAddress }
+                    token = ""
+                    error = nil
+                    manual.toggle()
+                }.buttonStyle(.borderless)
             }
             if let issue = mailbox.credentialError { Text(issue).foregroundStyle(.orange) }
         } header: {
-            Text("Connect to a relay")
+            Text("Connect your fleet")
         } footer: {
-            Text("For your first device, run mcatch approve --code CODE on the relay host using the six digits shown here. A paired reader can read recent mail and approve more devices.")
+            if manual {
+                Text("Approve on another reader or run mcatch approve --code CODE on your relay.")
+            } else if fleetAddress.isEmpty {
+                Text("Paste the fleet address from a trusted reader’s Fleet map. You only need it once.")
+            } else {
+                Text("Sign in with your invited email. This device can read recent mail and approve new devices.")
+            }
         }
     }
+
+    private var destination: String { manual || fleetAddress.isEmpty ? server : fleetAddress }
 
     private func code(_ request: PairRequest) -> some View {
         Text(request.code).monospacedDigit().font(.largeTitle.weight(.semibold)).tracking(4)
@@ -238,15 +269,19 @@ struct DeviceSettings: View {
         connecting = Task {
             defer { connecting = nil; request = nil }
             do {
+                let origin = destination
                 var credential = token
-                if !useToken {
-                    let client = try Client(server: server)
-                    let pair = try await client.requestReader(name: name)
+                if !manual || !useToken {
+                    let client = try Client(server: origin)
+                    let pair = try await manual ? client.requestReader(name: name) : client.requestWebbuildr(name: name)
+                    try Task.checkCancellation()
+                    if !manual { openURL(try pair.approvalURL()) }
                     request = pair
                     credential = try await client.waitForApproval(pair)
                 }
-                let client = try Client(server: server, token: credential)
+                let client = try Client(server: origin, token: credential)
                 try await mailbox.connect(client)
+                if !manual { fleetAddress = client.base.absoluteString }
                 token = ""
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
@@ -266,6 +301,78 @@ private struct ExpiredUploads: View {
 }
 
 #if os(macOS)
+private struct LocalSettings: View {
+    @Environment(Mailbox.self) private var mailbox
+    @Binding var page: SettingsPage
+    @State private var removeUploader = false
+    @State private var error: String?
+
+    var body: some View {
+        let status = mailbox.nearby.status
+        let address = status?.smtp ?? "127.0.0.1:1025"
+        Form {
+            Section {
+                LabeledContent("Mail capture") {
+                    AvailabilityDot(active: mailbox.listening)
+                    Text(mailbox.listening ? "Listening" : mailbox.starting ? "Starting…" : "Offline")
+                    if !mailbox.listening {
+                        Button("Retry") { Task { await mailbox.startListener() } }.disabled(mailbox.starting)
+                    }
+                }
+                LabeledContent("SMTP address") {
+                    Text(address).textSelection(.enabled)
+                    CopyButton(title: "Copy", value: address)
+                }
+                if let error = mailbox.nearby.error { Text(error).foregroundStyle(.secondary) }
+            } footer: {
+                Text("Use this SMTP address in your app to send test emails to Mailcatcher.")
+            }
+
+            if mailbox.listening || mailbox.usesSystemListener {
+                Section("Uploads") {
+                    if !mailbox.usesSystemListener {
+                        UploadSettings()
+                        if mailbox.relay == nil {
+                            Button("Connect Fleet…") { page = .devices }
+                        } else if status?.relayState == "pending" {
+                            Button("Review Request…") { page = .devices }
+                        }
+                    }
+                    if let state = status?.relayState {
+                        LabeledContent("Status", value: state.capitalized)
+                    }
+                    if let count = status?.pending, count > 0 {
+                        LabeledContent("Waiting to sync", value: "\(count)")
+                    }
+                    ExpiredUploads(count: status?.expiredUploads)
+                    if let destination = status?.relayURL, !destination.isEmpty {
+                        LabeledContent("Destination", value: destination).textSelection(.enabled)
+                        if !mailbox.usesSystemListener {
+                            Button("Unpair Uploader…", role: .destructive) { removeUploader = true }
+                                .disabled(mailbox.changingUploads)
+                        }
+                    }
+                    if let error { Text(error).foregroundStyle(.red) }
+                }
+            }
+            if mailbox.usesSystemListener || (!mailbox.listening && !mailbox.starting) {
+                Section("System listener") { SystemListenerPairing() }
+            }
+        }
+        .alert("Unpair this uploader?", isPresented: $removeUploader) {
+            Button("Unpair", role: .destructive) {
+                Task {
+                    do { try await mailbox.changeUploads(false, unpair: true) }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Local capture and reading continue. You’ll need approval to upload again.")
+        }
+    }
+}
+
 private struct SystemListenerPairing: View {
     @Environment(Mailbox.self) private var mailbox
     @State private var pending: PairRequest?
@@ -276,7 +383,7 @@ private struct SystemListenerPairing: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if mailbox.usesSystemListener {
-                Text("Paired with the system listener as a reader. Manage its uploads on the workstation.").foregroundStyle(.secondary)
+                Text("This Mac reads mail from a system listener. Its administrator manages uploads.").foregroundStyle(.secondary)
                 Button("Forget System Listener…", role: .destructive) { forgetting = true }
             } else if let pending {
                 let command = "sudo mcatch approve --relay=false --data-dir /private/var/db/mcatch-listener --code \(pending.code)"
@@ -289,7 +396,7 @@ private struct SystemListenerPairing: View {
                     Button("Cancel") { action?.cancel() }
                 }
             } else {
-                Text("Already running a listener at boot? Pair as a reader to use it without starting another one.").foregroundStyle(.secondary)
+                Text("If a system listener already captures mail on this Mac, pair with it to read that mail.").foregroundStyle(.secondary)
                 Button("Pair with System Listener") { pair() }.disabled(action != nil)
             }
             if let error { Text(error).foregroundStyle(.red) }
@@ -328,57 +435,49 @@ private struct SystemListenerPairing: View {
     }
 }
 
-private struct UploadSettings: View {
+struct UploadSettings: View {
     @Environment(Mailbox.self) private var mailbox
-    let local: Client
-    @Binding var name: String
-    @State private var upload: PairRequest?
-    @State private var stopping = false
-    @State private var busy = false
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            let state = mailbox.nearby.status?.relayState ?? "off"
-            if state == "pending", let upload {
-                Text("Match this code before approving the uploader below.").font(.callout)
-                Text(upload.code).monospacedDigit().font(.title.bold()).tracking(3)
-            } else if ["off", "expired", "revoked"].contains(state), let relay = mailbox.relay {
-                TextField("Workstation name", text: $name)
-                Button("Pair This Mac for Uploads") {
-                    Task {
-                        busy = true
-                        defer { busy = false }
-                        do {
-                            upload = try await local.requestUpload(to: relay.base, name: name)
-                            await mailbox.refresh()
-                            error = nil
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }.disabled(name.isEmpty || busy)
-            }
-            if ["connected", "offline", "revoked", "pending"].contains(state) {
-                Button("Stop Uploading…", role: .destructive) { stopping = true }.disabled(busy)
-            }
-            if let error { Text(error).foregroundStyle(.red) }
-        }
-        .alert("Stop uploading from this Mac?", isPresented: $stopping) {
-            Button("Stop Uploading", role: .destructive) {
+        let status = mailbox.nearby.status
+        let state = status?.relayState ?? "off"
+        let enabled = ["connecting", "connected", "offline", "pending"].contains(state)
+        let needsPairing = !enabled && state != "paused"
+        let supported = status?.canToggleUploads == true
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Upload from this Mac", isOn: Binding(get: { enabled }, set: { value in
+                error = nil
                 Task {
-                    busy = true
-                    defer { busy = false }
-                    do {
-                        try await local.stopUploads()
-                        upload = nil
-                        error = nil
-                        await mailbox.refresh()
-                    } catch { self.error = error.localizedDescription }
+                    do { try await mailbox.changeUploads(value) }
+                    catch { self.error = error.localizedDescription }
                 }
+            }))
+            .toggleStyle(.switch)
+            .foregroundStyle(.primary)
+            .disabled(mailbox.changingUploads || !mailbox.listening || !supported || (needsPairing && mailbox.relay == nil))
+            if let error { Text(error).foregroundStyle(.red) }
+            if !mailbox.listening {
+                Text("Waiting for the local listener.")
+            } else if !supported {
+                Text("Update the local listener to pause and resume uploads.")
+            } else if state == "pending" {
+                if let request = mailbox.uploadRequest {
+                    Text("In Devices, approve the request with code \(request.code).")
+                        .monospacedDigit()
+                } else {
+                    Text("Waiting for uploader approval. Turn this off to cancel.")
+                }
+            } else if needsPairing {
+                Text(mailbox.relay == nil ? "Connect a fleet to upload local mail." :
+                     "Turn on to request approval. The first sync includes recent local mail.")
+            } else if state == "paused" {
+                Text("Local capture continues. Mail still in the inbox will sync when you resume.")
+            } else if let destination = status?.relayURL, mailbox.localUploader == nil {
+                Text("Uploading to \(destination)").textSelection(.enabled)
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Local capture continues. Previously synced mail stays on the relay until it expires. Pair this Mac again to resume uploads.")
         }
+        .foregroundStyle(.secondary)
     }
 }
 #endif
@@ -392,7 +491,11 @@ private struct NotificationSettings: View {
             Toggle(isOn: Binding(get: { alerts.enabled }, set: { value in
                 Task { await alerts.setEnabled(value) }
             })) {
+                #if os(macOS)
+                Text("Notify me about new mail")
+                #else
                 Label("New mail", systemImage: "bell")
+                #endif
             }.disabled(alerts.changing)
             if let notice = alerts.notice { Text(notice).foregroundStyle(.secondary) }
         } header: {
@@ -403,11 +506,10 @@ private struct NotificationSettings: View {
     }
 
     private var delivery: String {
-        let privacy = "Alerts hide the sender, recipient and email content. Tap an alert to open that message."
         #if os(macOS)
-        if alerts.liveActive { return privacy + " Live updates from your relay are on while Mailcatcher runs." }
-        return privacy + " Mailcatcher checks for new mail every four seconds while it’s running."
+        return "Click a notification to open the email. Sender, recipient and message stay private."
         #else
+        let privacy = "Alerts hide the sender, recipient and email content. Tap an alert to open that message."
         if alerts.pushActive { return privacy + " Background delivery is on." }
         if mailbox.relay == nil { return privacy + " Pair with a relay to receive mail." }
         return privacy + " Without push delivery, alerts work while the app is open."

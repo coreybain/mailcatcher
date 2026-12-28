@@ -2,7 +2,6 @@
 
 package app.mailcatcher.android
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -24,10 +23,18 @@ import java.time.Instant
 
 @Composable internal fun Inbox(model: InboxModel, devices: () -> Unit) {
     val filter = model.filter
-    val rows = remember(model.messages, filter) { model.messages.filter(filter::matches) }
+    val settings = model.fleet?.settings.orEmpty()
+    val rows = remember(model.messages, filter, settings) {
+        model.messages.filter { filter.matches(it, model.projectTitle(it.displayProject)) }
+    }
     var filters by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(filter.text.isNotEmpty()) }
-    val projects = remember(model.messages) { model.messages.map { it.displayProject }.distinct().sorted() }
+    val (archived, active) = model.projects.partition { settings[it]?.archived == true }
+    var openArchive by rememberSaveable { mutableStateOf(false) }
+    val showArchive = openArchive || filter.project in archived
+    val projects = if (showArchive) active + archived else active
+    var editing by remember { mutableStateOf<String?>(null) }
+    editing?.let { project -> ProjectEditor(model, project) { editing = null } }
     val scroll = rememberLazyListState()
     // A keyed list normally keeps the old top row pinned when new items
     // arrive. Follow incoming mail only if the reader was already at the top.
@@ -64,16 +71,35 @@ import java.time.Instant
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { FilterChip(selected = filter.project == null, onClick = { model.filter = filter.copy(project = null) },
                     label = { Text("All projects") }, shape = CircleShape) }
+                item {
+                    AssistChip(onClick = { editing = "" }, label = { Text("New project") }, shape = CircleShape,
+                        leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)) })
+                }
                 items(projects) { project ->
                     FilterChip(selected = filter.project == project, onClick = { model.filter = filter.copy(project = project) },
-                        label = { Text(project, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp)) },
+                        leadingIcon = if (settings[project]?.hasAppearance == true) {
+                            { ProjectBadge(project, settings[project], model.logos[project], 18.dp) }
+                        } else null,
+                        label = { Text(model.projectTitle(project) + if (project in archived) " (archived)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp)) },
                         shape = CircleShape)
+                }
+                if (archived.isNotEmpty() && filter.project !in archived) item {
+                    AssistChip(onClick = { openArchive = !openArchive }, shape = CircleShape,
+                        label = { Text(if (openArchive) "Hide archived" else "Archived (${archived.size})") },
+                        leadingIcon = { Icon(Icons.Outlined.Archive, null, Modifier.size(18.dp)) })
                 }
             }
             IconButton(onClick = { filters = true }) {
                 BadgedBox(badge = { if (filter.count > 0) Badge { Text(filter.count.toString()) } }) {
                     Icon(Icons.Outlined.Tune, "Filter by workstation, tag or issue")
                 }
+            }
+        }
+        if (filter.project != null && filter.project != "Unsorted") {
+            TextButton(onClick = { editing = filter.project }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Icon(Icons.Outlined.Group, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Edit senders for ${model.projectTitle(filter.project)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (model.offline || model.problem != null || model.fleet?.partial == true ||
@@ -110,7 +136,9 @@ import java.time.Instant
         } else {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize()) {
                 items(rows, key = { it.id }) { mail ->
-                    MailRow(mail) { model.openMail(mail.id) }
+                    val project = mail.displayProject
+                    MailRow(mail, model.projectTitle(project), mail.id in model.fleet?.saved.orEmpty(),
+                        badge = { ProjectBadge(project, settings[project], model.logos[project], 42.dp) }) { model.openMail(mail.id) }
                 }
                 item {
                     Hint("${rows.size} of ${model.messages.size.quantity("recent email")}", modifier = Modifier.padding(20.dp))
@@ -148,17 +176,16 @@ import java.time.Instant
     }
 }
 
-@Composable private fun MailRow(mail: Mail, open: () -> Unit) {
+@Composable private fun MailRow(
+    mail: Mail, title: String, saved: Boolean, badge: @Composable () -> Unit, open: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 18.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        val key = Math.floorMod(mail.project.hashCode(), 4)
-        val accent = listOf(colors.primary, green, amber, colors.tertiary)[key]
-        Box(Modifier.size(42.dp).background(accent.copy(alpha = .13f), CircleShape), Alignment.Center) {
-            Icon(listOf(Icons.Outlined.Landscape, Icons.Outlined.Layers, Icons.Outlined.WbSunny, Icons.Outlined.Interests)[key], null, tint = accent)
-        }
+        badge()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(mail.displayProject, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (saved) Icon(Icons.Outlined.BookmarkBorder, "Saved", Modifier.padding(end = 4.dp).size(15.dp), tint = colors.onSurfaceVariant)
                 Text(mail.captured.localTime(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
             Text(mail.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)

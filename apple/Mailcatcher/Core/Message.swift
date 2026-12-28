@@ -38,6 +38,8 @@ struct Finding: Codable, Equatable, Sendable {
     let location: String
     let message: String
     let fix: String
+    var path: String?
+    var detail: [String: String]?
 }
 
 struct MIMEPart: Codable, Equatable, Sendable {
@@ -49,7 +51,9 @@ struct MIMEPart: Codable, Equatable, Sendable {
 
 struct Message: Codable, Identifiable, Equatable, Sendable {
     let id: String
-    let project: String
+    var project: String
+    let projectSender: String?
+    var projectHeader: Bool?
     let workstation: String
     let run: String
     let runName: String?
@@ -65,7 +69,9 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
     let tags: [String]?
     let headers: [String: [String]]?
     let text: String
-    let html: String
+    var html: String
+    var styles: MailStyles?
+    let imageHosts: [String]?
     let sourceBytes: Data?
     let parts: [MIMEPart]?
     let source: String
@@ -74,7 +80,13 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
     let links: [String]?
     let images: Int
     let attachments: [Attachment]?
-    let findings: [Finding]?
+    var findings: [Finding]?
+    var messageID: String?
+    var preheader: Preheader?
+    var digest: String?
+    var layout: String?
+    var action: MailAction?
+    var runNumber: Int?
 
     var title: String { subject.isEmpty ? "No subject" : subject }
     var runLabel: String {
@@ -123,6 +135,16 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
 struct Comparison: Sendable {
     let a: Message
     let b: Message
+
+    var changes: [String] {
+        var fields = [String]()
+        if a.subject != b.subject { fields.append("subject") }
+        if a.html != b.html { fields.append("HTML") }
+        if a.text != b.text { fields.append("plain text") }
+        if a.addresses != b.addresses { fields.append("links") }
+        if a.images != b.images { fields.append("image count") }
+        return fields
+    }
 
     static func pair(for current: Message, in messages: [Message]) throws -> Comparison {
         guard !current.experiment.isEmpty, current.hasRun else {

@@ -7,23 +7,52 @@ import (
 	"net/textproto"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"mailcatcher/internal/model"
 )
 
 func (p *parser) add(rule, severity, location, message, fix string) {
+	p.report(model.Finding{Rule: rule, Severity: severity, Location: location, Message: message, Fix: fix})
+}
+
+func (p *parser) report(f model.Finding) {
 	const maxFindings = 256
 	if len(p.msg.Findings) > maxFindings {
 		return
 	}
+	place := p.place
 	if len(p.msg.Findings) == maxFindings {
-		rule, severity, location = "inspection.limit", "unchecked", "Message"
-		message, fix = "Additional findings omitted.", "Correct the reported issues and inspect a new capture."
+		place = 0
+		f = model.Finding{
+			Rule: "inspection.limit", Severity: "unchecked", Location: "Message",
+			Message: "Additional findings omitted.", Fix: "Correct the reported issues and inspect a new capture.",
+		}
 	}
-	p.msg.Findings = append(p.msg.Findings, model.Finding{
-		Rule: rule, Severity: severity, Location: location, Message: message, Fix: fix,
+	p.msg.Findings = append(p.msg.Findings, f)
+	p.placed = append(p.placed, place)
+}
+
+// locate gives findings about a link or picture the element they concern.
+func (p *parser) locate(doc *Document) {
+	paths := map[int]string{}
+	for _, place := range p.placed {
+		if place > 0 {
+			paths[place] = ""
+		}
+	}
+	doc.Body.Walk(func(n *Node) bool {
+		if _, wanted := paths[n.place]; wanted && n.place > 0 {
+			paths[n.place] = n.Path()
+		}
+		return true
 	})
+	for i, place := range p.placed {
+		if place > 0 {
+			p.msg.Findings[i].Path = paths[place]
+		}
+	}
 }
 
 func (p *parser) pass(rule, location, description string) {
@@ -72,13 +101,7 @@ func (p *parser) inspect() {
 		}
 	}
 	for i, ref := range plainLink.FindAllString(m.Text, maxLinks+1) {
-		ref = strings.TrimRight(ref, ".,!;:")
-		for _, pair := range [][2]string{{"(", ")"}, {"[", "]"}, {"{", "}"}} {
-			if strings.HasSuffix(ref, pair[1]) && strings.Count(ref, pair[0]) < strings.Count(ref, pair[1]) {
-				ref = strings.TrimSuffix(ref, pair[1])
-			}
-		}
-		p.link(links, ref, fmt.Sprintf("Plain text · link %d", i+1))
+		p.link(links, trimLink(ref), fmt.Sprintf("Plain text · link %d", i+1))
 	}
 	if placeholder.MatchString(m.Subject) || placeholder.MatchString(m.Text) || placeholder.MatchString(p.htmlBody) {
 		p.add("template.unexpanded", "warning", "Subject or body", "Possible unexpanded template field.", "Check the template variables in the original source.")
@@ -91,6 +114,17 @@ func (p *parser) inspect() {
 	p.add("auth.spf", "unchecked", "SMTP", "Local capture does not establish SPF.", "Check the public sender IP at the receiving system.")
 	p.add("auth.dkim", "unchecked", "Headers", "DKIM signature not verified.", "Verify the final signed message after the outbound mail service processes it.")
 	p.add("auth.dmarc", "unchecked", "From", "DMARC alignment not evaluated.", "Check alignment with authenticated SPF or DKIM results at delivery.")
+}
+
+// trimLink drops punctuation that belongs to the sentence around a link.
+func trimLink(ref string) string {
+	ref = strings.TrimRight(ref, ".,!;:")
+	for _, pair := range [][2]string{{"(", ")"}, {"[", "]"}, {"{", "}"}} {
+		if strings.HasSuffix(ref, pair[1]) && strings.Count(ref, pair[0]) < strings.Count(ref, pair[1]) {
+			ref = strings.TrimSuffix(ref, pair[1])
+		}
+	}
+	return ref
 }
 
 const maxLinks = 512
@@ -125,5 +159,37 @@ func (p *parser) link(seen map[string]bool, target, location string) {
 		p.add("link.relative", "warning", location, "Link has no absolute web destination.", "Provide the full URL, including the scheme and host.")
 	case host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback():
 		p.add("link.localhost", "warning", location, "Link points to localhost.", "Use the target environment's base URL when testing on another device.")
+	case forTesting(host):
+		p.staging(host, location)
 	}
+}
+
+// forTesting reports whether a host name says it is for testing. It ignores the
+// domain itself, because qa.com may be anyone's.
+func forTesting(host string) bool {
+	labels := strings.Split(host, ".")
+	for _, label := range labels[:max(0, len(labels)-2)] {
+		for word := range strings.FieldsFuncSeq(label, func(c rune) bool { return c == '-' || c == '_' }) {
+			switch word {
+			case "staging", "stage", "uat", "preview", "qa":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// staging is one finding for each host, however many links open it.
+func (p *parser) staging(host, location string) {
+	for i, f := range p.msg.Findings {
+		if f.Rule == "link.staging" && f.Detail["host"] == host {
+			n, _ := strconv.Atoi(f.Detail["links"])
+			p.msg.Findings[i].Detail["links"] = strconv.Itoa(n + 1)
+			return
+		}
+	}
+	p.report(model.Finding{
+		Rule: "link.staging", Severity: "warning", Location: location, Message: "Link points to staging.",
+		Fix: "Use the live address before this goes to customers.", Detail: map[string]string{"host": host, "links": "1"},
+	})
 }

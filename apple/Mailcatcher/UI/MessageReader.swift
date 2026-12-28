@@ -12,11 +12,10 @@ enum MessageFormat: String, CaseIterable, Identifiable {
     }
 }
 
+#if os(iOS)
 private enum ReaderSheet: String, Identifiable {
-    case links, tags, comparison, files, inspection
-    #if os(iOS)
+    case links, tags, comparison, files, inspection, project, example
     case details
-    #endif
     var id: Self { self }
 }
 
@@ -30,10 +29,6 @@ struct MessageReader: View {
     @State private var inspector = false
     @State private var tab: InspectorTab = .checks
     @State private var notice: String?
-    #if os(macOS)
-    @State private var details = false
-    @State private var readerWidth: CGFloat = 670
-    #endif
     @State private var collapsed = false
     @State private var scrollToTop = false
 
@@ -42,24 +37,15 @@ struct MessageReader: View {
     var body: some View {
         VStack(spacing: 0) {
             if full == nil {
-                #if os(macOS)
-                MacReaderSubject(message: item) { inspect(.checks) }
-                #else
                 ReaderSubject(title: item.title).lineLimit(3)
-                #endif
             }
             if let full {
-                #if os(macOS)
-                ScrollingMessage(message: full, format: format, collapsed: $collapsed, scrollToTop: scrollToTop) {
-                    inspect(.checks)
+                PreviewImages(message: full, anchor: full.id, active: format == .preview) { preview, images in
+                    ScrollingMessage(message: preview, format: format, collapsed: $collapsed, scrollToTop: scrollToTop)
+                        .id(format)
+                    Divider()
+                    actions(full, images: images)
                 }
-                .id(format)
-                #else
-                ScrollingMessage(message: full, format: format, collapsed: $collapsed, scrollToTop: scrollToTop)
-                    .id(format)
-                #endif
-                Divider()
-                actions(full)
             } else if let failure {
                 ContentUnavailableView {
                     Label("Couldn’t load mail", systemImage: "envelope.badge")
@@ -72,89 +58,42 @@ struct MessageReader: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 320)
-        .inspector(isPresented: $inspector) {
-            inspection.inspectorColumnWidth(min: 280, ideal: max(280, min(336, readerWidth - 320)), max: 480)
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            guard width > 0 else { return }
-            readerWidth = width
-            if inspector && !inspectorFits {
-                inspector = false
-                sheet = .inspection
-            }
-        }
-        #else
         .navigationBarTitleDisplayMode(.inline)
-        #endif
         .onChange(of: format) { collapsed = false }
         .toolbar {
-            #if os(macOS)
-            if #available(macOS 26, *) {
-                ToolbarSpacer(.flexible, placement: .primaryAction)
-                ToolbarItem(placement: .primaryAction) { toolbarTitle }
-                    .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .principal) { toolbarTitle }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if showsFormatTabs {
-                    Picker("Display", selection: $format) {
-                        ForEach(MessageFormat.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                    }.labelsHidden().pickerStyle(.segmented)
-                } else {
-                    Menu("Display", systemImage: format.symbol) {
-                        formatMenu
-                    }.menuIndicator(.hidden).help("Display format")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Inspector", systemImage: "info.circle") {
-                    if inspector { inspector = false } else { inspect(tab) }
-                }.keyboardShortcut("i", modifiers: .command).help("Show inspector")
-            }
-            #else
             ToolbarItem(placement: .principal) {
                 ReaderToolbarTitle(message: item, collapsed: collapsed,
                                    showDetails: { sheet = .details }, returnToTop: { scrollToTop.toggle() })
             }
-            #endif
             ToolbarItem { more }
         }
+        .onChange(of: summary.project) { full?.project = summary.project }
+        .onChange(of: summary.findings) { full?.findings = summary.findings }
         .task(id: summary.labels) { await load() }
         .sheet(item: $sheet) { destination in
             switch destination {
             case .links: MessageLinks(message: item)
             case .tags: TagEditor(message: item)
+            case .project:
+                if item.project == "Unsorted" {
+                    ProjectEditor(mailbox: mailbox, sender: item.projectSender)
+                } else {
+                    ProjectEditor(mailbox: mailbox, project: item.project)
+                }
+            case .example: CompareView(message: item, examples: true)
             case .comparison: CompareView(message: item)
             case .files: AttachmentList(message: item)
             case .inspection: SheetFrame(title: "Inspector") { inspection }
-            #if os(iOS)
             case .details: ReaderDetails(message: item, editTags: { sheet = .tags }, inspect: { inspect(.checks) })
-            #endif
             }
         }
-        .alert("Run notifications", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .alert("Mailcatcher", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK") {}
         } message: { Text(notice ?? "") }
     }
 
-    #if os(macOS)
-    // The toolbar spans the reader and the inspector. Reserve room for the
-    // format control, inspector, More and the standard window margins.
-    private var showsFormatTabs: Bool { readerWidth >= 540 }
-    private var inspectorFits: Bool { readerWidth >= 320 + 280 }
 
-    private var toolbarTitle: some View {
-        MacReaderTitle(message: item, collapsed: collapsed, returnToTop: { scrollToTop.toggle() },
-                       editTags: { sheet = .tags }, inspect: { inspect(.checks) }, details: $details)
-            .frame(maxWidth: 380)
-            .frame(width: max(148, readerWidth - (showsFormatTabs ? 342 : 165)), alignment: .leading)
-    }
-    #endif
-
-    @ViewBuilder private func actions(_ message: Message) -> some View {
+    @ViewBuilder private func actions(_ message: Message, images: ImageOptions?) -> some View {
         HStack(spacing: 18) {
             if let reference = message.reference {
                 CopyButton(title: "Copy \(reference)", value: reference).lineLimit(1)
@@ -164,28 +103,20 @@ struct MessageReader: View {
                 CopyButton(title: "Copy ID", value: message.id)
             }
             Spacer(minLength: 0)
+            if let images { images }
             if !message.files.isEmpty {
                 Button("Attachments", systemImage: "paperclip") { sheet = .files }
                     .labelStyle(.iconOnly).help("Save attachments")
             }
             if !message.addresses.isEmpty {
                 Button(message.addresses.count == 1 ? "1 link" : "\(message.addresses.count) links", systemImage: "link") { sheet = .links }
-                    #if os(iOS)
                     .labelStyle(.iconOnly)
-                    #endif
                     .help("Review link destinations")
             }
-            #if os(iOS)
             Button("Inspector", systemImage: "info.circle") { inspect(.checks) }.labelStyle(.iconOnly)
-            #endif
         }
         .buttonStyle(.borderless)
-        #if os(macOS)
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .font(.body.weight(.medium))
-        #else
         .controlSize(.large).frame(minHeight: 54).padding(.horizontal, 20)
-        #endif
     }
 
     private var formatMenu: some View {
@@ -198,17 +129,24 @@ struct MessageReader: View {
 
     private var more: some View {
         Menu {
-            #if os(iOS)
             formatMenu
-            #endif
+            if item.projectSender != nil {
+                Button(item.project == "Unsorted" ? "Assign sender…" : "Edit senders…", systemImage: "folder.badge.plus") { sheet = .project }
+            }
+            if mailbox.projectOptions != nil {
+                let saved = mailbox.savedIDs.contains(item.id)
+                Button(saved ? "Remove from Saved Examples" : "Save as Example", systemImage: saved ? "bookmark.slash" : "bookmark") {
+                    Task {
+                        do { try await mailbox.projectAction(saved ? .unsave : .save, name: item.project, ids: [item.id]) }
+                        catch { notice = error.localizedDescription }
+                    }
+                }
+                Button("Compare with Saved Example…", systemImage: "rectangle.split.2x1") { sheet = .example }
+            }
             Button("Edit Tags…", systemImage: "tag") { sheet = .tags }
             Button("Compare A/B…", systemImage: "rectangle.split.2x1") { sheet = .comparison }
             Button("Analytics", systemImage: "chart.bar") { inspect(.analytics) }
-            #if os(iOS)
             Button("Message Details", systemImage: "envelope") { sheet = .details }
-            #else
-            Button("Message Details", systemImage: "envelope") { details = true }
-            #endif
             Button("Delivery Details", systemImage: "list.bullet.rectangle") { inspect(.details) }
             if item.hasRun {
                 Menu("Watch Run", systemImage: "bell") {
@@ -234,11 +172,7 @@ struct MessageReader: View {
 
     private func inspect(_ destination: InspectorTab) {
         tab = destination
-        #if os(macOS)
-        if inspectorFits { inspector = true } else { sheet = .inspection }
-        #else
         sheet = .inspection
-        #endif
     }
 
     private func watch(_ threshold: String?) {
@@ -262,7 +196,7 @@ struct MessageBody: View {
     let format: MessageFormat
     var body: some View {
         if format == .preview && !message.html.isEmpty {
-            RenderedMail(html: message.html)
+            RenderedMail(html: message.html, styles: message.styles)
         } else {
             ScrollView {
                 MessageText(message: message, format: format)
@@ -295,18 +229,11 @@ struct ScrollingMessage: View {
     let format: MessageFormat
     @Binding var collapsed: Bool
     let scrollToTop: Bool
-    #if os(macOS)
-    let inspect: () -> Void
-    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if format == .preview && !message.html.isEmpty {
-            #if os(macOS)
-            MacScrollingPreview(message: message, collapsed: $collapsed, scrollToTop: scrollToTop, inspect: inspect)
-            #else
-            RenderedMail(html: message.html, subject: message.title, collapsed: $collapsed, scrollToTop: scrollToTop)
-            #endif
+            RenderedMail(html: message.html, styles: message.styles, subject: message.title, collapsed: $collapsed, scrollToTop: scrollToTop)
         } else {
             GeometryReader { viewport in
                 let collapseThreshold = bottomPadding
@@ -333,11 +260,7 @@ struct ScrollingMessage: View {
         }
     }
 
-    #if os(macOS)
-    private var bottomPadding: CGFloat { MacReaderSubject.bottomPadding }
-    private var subject: some View { MacReaderSubject(message: message, inspect: inspect) }
-    #else
     private var bottomPadding: CGFloat { ReaderSubject.bottomPadding }
     private var subject: some View { ReaderSubject(title: message.title) }
-    #endif
 }
+#endif

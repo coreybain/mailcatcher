@@ -17,6 +17,7 @@ final class MailAlerts {
     private(set) var tap: MailTap?
     private(set) var eventID = UUID()
     private var tracker = ArrivalTracker()
+    private var notifiedRuns = Set<String>()
     @ObservationIgnored private var presented = [String: Date]()
     @ObservationIgnored private var relay: Client?
     #if os(macOS)
@@ -81,6 +82,7 @@ final class MailAlerts {
         let previous = relay
         relay = client
         tracker = ArrivalTracker()
+        notifiedRuns.removeAll()
         notice = nil
         await retireRegistration(for: enabled ? previous : nil)
         if enabled, relay == client { registerIfNeeded() }
@@ -135,26 +137,38 @@ final class MailAlerts {
         guard granted else { throw ClientError("Allow notifications for Mailcatcher in Settings.") }
     }
 
-    func observe(_ feed: Feed, source: MailSource) async {
+    func observe(_ feed: Feed, source: MailSource, library: ProjectLibrary? = nil) async {
         guard feed.error == nil, feed.lastRefresh != nil else { return }
         let current = installationID
         let arrivals = tracker.arrivals(in: feed.messages, from: source, enabled: enabled, pushActive: pushActive)
         for item in arrivals {
             guard current == installationID, !Task.isCancelled else { return }
+            guard let message = feed.messages.first(where: { $0.id == item.id }) else { continue }
+            let prefs = library?.preferences(for: message.project) ?? ProjectPreferences()
+            // The user explicitly requested a one-shot warning for this run.
+            // The tracker already claimed it, so generic filters must not drop it.
+            guard item.watched || prefs.allows(message, hour: Calendar.current.component(.hour, from: .now)) else { continue }
+            if prefs.groupByRun && message.hasRun && !item.watched {
+                guard notifiedRuns.insert(message.watchKey).inserted else { continue }
+            }
             let target = AlertTarget(messageID: item.id, installationID: current, source: source)
-            await post(target, watched: item.watched)
+            await post(target, watched: item.watched, sound: prefs.sound)
         }
         #if os(iOS)
         if enabled { registerIfNeeded() }
         #endif
     }
 
-    private func post(_ target: AlertTarget, watched: Bool) async {
+    private func post(_ target: AlertTarget, watched: Bool, sound: String = "default") async {
         guard target.installationID == installationID else { return }
         let content = UNMutableNotificationContent()
         content.title = watched ? "A watched run needs attention" : "New test email"
         content.body = "Tap to open the message in Mailcatcher."
-        content.sound = .default
+        switch sound {
+        case "none": content.sound = nil
+        case "default": content.sound = .default
+        default: content.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: sound + ".aiff"))
+        }
         content.userInfo = target.userInfo
         let id = "mail.\(target.installationID).\(target.messageID)"
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)

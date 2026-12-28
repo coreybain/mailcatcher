@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,21 +28,29 @@ const (
 	summaries = "summaries"
 	queue     = "queue"
 	state     = "state"
+	versions  = "versions"
+	library   = "library"
+	fixes     = "fixes"
 )
 
 var ErrMissing = errors.New("not found")
 var ErrConflict = errors.New("message already exists")
 
 type Store struct {
-	db        *bolt.DB
+	db        *handle
 	box       cipher.AEAD
+	blindKey  []byte
 	retention time.Duration
+	copyLimit int64
 	now       func() time.Time
 }
 type Query struct {
 	Project, Run, Experiment string
 	Tags                     []string
 	Limit                    int
+	// Cleared includes mail someone cleared from the inbox. A private run
+	// always sees its own captures, so a clear cannot break a test.
+	Cleared bool
 }
 type record struct {
 	Message  *model.Message
@@ -131,9 +141,11 @@ func Open(dir string, retention time.Duration) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, box: box, retention: retention, now: time.Now}
+	derive := hmac.New(sha256.New, raw)
+	derive.Write([]byte("mailcatcher-lookup-v1"))
+	s := &Store{db: &handle{DB: db}, box: box, blindKey: derive.Sum(nil), retention: retention, copyLimit: maxCopyBytes, now: time.Now}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{bodies, summaries, queue, state, tagEdits} {
+		for _, name := range []string{bodies, summaries, queue, state, tagEdits, marks, markEdits, versions, library, fixes} {
 			if _, e := tx.CreateBucketIfNotExists([]byte(name)); e != nil {
 				return e
 			}
@@ -171,6 +183,16 @@ func (s *Store) get(tx *bolt.Tx, bucket, key string, value any) error {
 	}
 	return json.Unmarshal(plain, value)
 }
+
+// blind turns private words into a bucket key. The same words always give the
+// same key, and the database alone does not reveal them.
+func (s *Store) blind(words ...string) string {
+	mac := hmac.New(sha256.New, s.blindKey)
+	for _, word := range words {
+		fmt.Fprintf(mac, "%d:%s", len(word), word)
+	}
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
 func (s *Store) Load(key string, value any) error {
 	return s.db.View(func(tx *bolt.Tx) error { return s.get(tx, state, key, value) })
 }
@@ -194,6 +216,7 @@ func summary(m *model.Message) *model.Message {
 	copy.HTML, copy.Source, copy.Text = "", "", ""
 	copy.Headers = nil
 	copy.SourceBytes = nil
+	copy.ImageHosts = nil
 	copy.Parts = nil
 	copy.Attachments = slices.Clone(m.Attachments)
 	for i := range copy.Attachments {
@@ -206,7 +229,7 @@ func (s *Store) write(tx *bolt.Tx, r record, enqueue bool) error {
 	if err := s.put(tx, bodies, id, r); err != nil {
 		return err
 	}
-	if err := s.put(tx, summaries, id, summary(r.Message)); err != nil {
+	if err := s.put(tx, summaries, id, listed{*summary(r.Message), &r.Device}); err != nil {
 		return err
 	}
 	if enqueue && tx.Bucket([]byte(queue)).Get([]byte(id)) == nil {
@@ -249,7 +272,10 @@ func (s *Store) insert(m *model.Message, sender string, revision uint64, enqueue
 			default:
 				return nil
 			}
-			if device != "" {
+			if device != "" && device != prev.Device {
+				if err := s.moveMarkEdit(tx, m.ID, device); err != nil {
+					return err
+				}
 				prev.Device = device
 			}
 			return s.write(tx, prev, false)
@@ -264,7 +290,13 @@ func (s *Store) insert(m *model.Message, sender string, revision uint64, enqueue
 			r.Origin = Random(32)
 		}
 		created = true
-		return s.write(tx, r, enqueue)
+		if err := s.write(tx, r, enqueue); err != nil {
+			return err
+		}
+		if err := s.recordVersion(tx, m); err != nil || device == "" {
+			return err
+		}
+		return s.ageArrival(tx, r)
 	})
 	return created && err == nil, err
 }
@@ -273,7 +305,7 @@ func (s *Store) lookup(tx *bolt.Tx, id, run string) (record, error) {
 	if err := s.get(tx, bodies, id, &r); err != nil {
 		return r, err
 	}
-	if run != "" && r.Message.Run != run || !r.Message.CapturedAt.After(s.now().Add(-s.retention)) {
+	if run != "" && r.Message.Run != run || !r.Message.CapturedAt.After(s.now().Add(-s.Retention())) {
 		return record{}, ErrMissing
 	}
 	return r, nil
@@ -281,8 +313,11 @@ func (s *Store) lookup(tx *bolt.Tx, id, run string) (record, error) {
 func (s *Store) Detail(id, run string) (m *model.Message, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
 		r, e := s.lookup(tx, id, run)
+		if e != nil {
+			return e
+		}
 		m = r.Message
-		return e
+		return s.assignProject(tx, m)
 	})
 	return
 }
@@ -298,7 +333,9 @@ func (s *Store) Tags(id, run string, tags []string, enqueue bool) (*model.Messag
 			return e
 		}
 		m = r.Message
-		m.Tags = labels
+		if m.Tags, e = s.withoutAutomatic(tx, m, labels); e != nil {
+			return e
+		}
 		if r.Sender == "" {
 			r.Revision++
 		} else {
@@ -307,7 +344,10 @@ func (s *Store) Tags(id, run string, tags []string, enqueue bool) (*model.Messag
 			}
 			enqueue = false
 		}
-		return s.write(tx, r, enqueue)
+		if err := s.write(tx, r, enqueue); err != nil {
+			return err
+		}
+		return s.assignProject(tx, m)
 	})
 	return m, err
 }
@@ -316,10 +356,17 @@ func (s *Store) List(q Query) ([]*model.Message, error) {
 	if q.Limit <= 0 {
 		q.Limit = 100
 	}
-	cutoff := s.now().Add(-s.retention)
+	cutoff := s.now().Add(-s.Retention())
 	err := s.db.View(func(tx *bolt.Tx) error {
+		rules, err := s.rules(tx)
+		if err != nil {
+			return err
+		}
 		cur := tx.Bucket([]byte(summaries)).Cursor()
 		for id, _ := cur.Last(); id != nil && len(out) < q.Limit; id, _ = cur.Prev() {
+			if !q.Cleared && hidden(markOf(tx, id)) {
+				continue
+			}
 			var m model.Message
 			if err := s.get(tx, summaries, string(id), &m); err != nil {
 				return err
@@ -327,6 +374,7 @@ func (s *Store) List(q Query) ([]*model.Message, error) {
 			if !m.CapturedAt.After(cutoff) {
 				break
 			}
+			rules.assign(&m)
 			if q.Run != "" && q.Run != m.Run || q.Project != "" && q.Project != m.Project || q.Experiment != "" && q.Experiment != m.Experiment {
 				continue
 			}
@@ -352,11 +400,21 @@ func (s *Store) countExpiry(tx *bolt.Tx) error {
 	return s.put(tx, state, "expired-uploads", n+1)
 }
 func (s *Store) Prune() error {
-	cutoff := []byte(fmt.Sprintf("%019d~", s.now().Add(-s.retention).UnixNano()))
+	cutoff := []byte(fmt.Sprintf("%019d~", s.now().Add(-s.Retention()).UnixNano()))
 	return s.db.Update(func(tx *bolt.Tx) error {
+		// Sort templates while manual assignments still name this mail.
+		if err := s.editTemplates(tx, func(*templates) error { return nil }); err != nil {
+			return err
+		}
+		copied := false
 		cur := tx.Bucket([]byte(summaries)).Cursor()
 		for id, _ := cur.First(); id != nil && bytes.Compare(id, cutoff) < 0; id, _ = cur.First() {
-			if tx.Bucket([]byte(queue)).Get(id) != nil {
+			kept, err := s.keepVersion(tx, string(id))
+			if err != nil {
+				return err
+			}
+			copied = copied || kept
+			if tx.Bucket([]byte(queue)).Get(id) != nil && !withheld(tx, id) {
 				if err := s.countExpiry(tx); err != nil {
 					return err
 				}
@@ -367,7 +425,19 @@ func (s *Store) Prune() error {
 				}
 			}
 		}
-		return nil
+		if err := s.forgetAssignments(tx, ""); err != nil {
+			return err
+		}
+		if err := s.pruneMarks(tx); err != nil {
+			return err
+		}
+		if err := s.pruneFixes(tx); err != nil {
+			return err
+		}
+		if err := s.editTemplates(tx, func(t *templates) error { return t.prune(copied) }); err != nil {
+			return err
+		}
+		return s.age(tx)
 	})
 }
 
@@ -389,11 +459,15 @@ func (s *Store) QueueAll(config any) error {
 func (s *Store) Next() (Pending, error) { return s.NextAfter("") }
 func (s *Store) NextAfter(after string) (p Pending, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
-		cutoff := []byte(fmt.Sprintf("%019d~", s.now().Add(-s.retention).UnixNano()))
+		cutoff := []byte(fmt.Sprintf("%019d~", s.now().Add(-s.Retention()).UnixNano()))
 		if after != "" && bytes.Compare([]byte(after), cutoff) >= 0 {
 			cutoff = append([]byte(after), 0)
 		}
-		id, marker := tx.Bucket([]byte(queue)).Cursor().Seek(cutoff)
+		cur := tx.Bucket([]byte(queue)).Cursor()
+		id, marker := cur.Seek(cutoff)
+		for id != nil && withheld(tx, id) {
+			id, marker = cur.Next()
+		}
 		if id == nil {
 			return ErrMissing
 		}
@@ -427,6 +501,13 @@ func (s *Store) Finish(p Pending, expired bool) error {
 }
 func (s *Store) Pending() int {
 	count := 0
-	s.db.View(func(tx *bolt.Tx) error { count = tx.Bucket([]byte(queue)).Stats().KeyN; return nil })
+	s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(queue)).ForEach(func(id, _ []byte) error {
+			if !withheld(tx, id) {
+				count++
+			}
+			return nil
+		})
+	})
 	return count
 }

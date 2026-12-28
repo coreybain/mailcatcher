@@ -72,8 +72,8 @@ struct MacUpdateSettings: View {
                         }
                 } footer: {
                     Text(updates.automatic
-                         ? "Mailcatcher checks GitHub at launch and every six hours. It verifies each download and waits for you to choose Restart & Update."
-                         : "Choose Check for Updates to download and verify a new version. You decide when to restart.")
+                         ? "Mailcatcher checks when it opens and every six hours. You choose when to restart and install the update."
+                         : "Choose Check for Updates to download a new version. You decide when to restart.")
                 }
             }
         }

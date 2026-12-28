@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/url"
+	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,10 +19,37 @@ import (
 const defaultTimeout = 30 * time.Second
 
 type checks struct {
-	Contains  string `json:"contains"`
-	Links     *int   `json:"links"`
-	PlainText bool   `json:"plainText"`
-	HTTPSOnly bool   `json:"httpsOnly"`
+	Contains   string `json:"contains"`
+	Links      *int   `json:"links"`
+	PlainText  bool   `json:"plainText"`
+	HTTPSOnly  bool   `json:"httpsOnly"`
+	Attachment string `json:"attachment"`
+	MaxSize    string `json:"maxSize"`
+}
+
+// parseSize reads a size the way results print it, so KB means 1,000 bytes.
+func parseSize(value string) (int64, error) {
+	number := strings.TrimRight(value, "BKMibkm")
+	scale, known := map[string]float64{"": 1, "b": 1, "kb": 1e3, "mb": 1e6, "kib": 1 << 10, "mib": 1 << 20}[strings.ToLower(value[len(number):])]
+	n, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+	if !known || err != nil || !(n*scale >= 1 && n*scale <= 1<<40) {
+		return 0, errors.New("write the largest size as a number with KB or MB, like 60KB")
+	}
+	return int64(n * scale), nil
+}
+
+func (c checks) validate() error {
+	if c.Links != nil && *c.Links < 0 {
+		return errors.New("link count and timeout must be nonnegative")
+	}
+	if _, err := path.Match(c.Attachment, ""); err != nil {
+		return errors.New("attachment must be a file name pattern, like invoice-*.pdf")
+	}
+	if c.MaxSize != "" {
+		_, err := parseSize(c.MaxSize)
+		return err
+	}
+	return nil
 }
 
 type options struct {
@@ -28,6 +58,7 @@ type options struct {
 	ID       string   `json:"id"`
 	Variants []string `json:"variants"`
 	FailOn   string   `json:"failOn"`
+	Design   bool     `json:"design"`
 	timeout  time.Duration
 }
 
@@ -58,15 +89,18 @@ func (r run) summarize(m model.Message) summary {
 }
 
 type inspection struct {
-	Available     bool            `json:"available"`
-	PlainText     bool            `json:"plainText"`
-	Links         int             `json:"links"`
-	LinksComplete bool            `json:"linksComplete"`
-	Passed        int             `json:"passed"`
-	Warnings      int             `json:"warnings"`
-	Errors        int             `json:"errors"`
-	Unchecked     int             `json:"unchecked"`
-	Findings      []model.Finding `json:"findings"`
+	Available     bool `json:"available"`
+	PlainText     bool `json:"plainText"`
+	Links         int  `json:"links"`
+	LinksComplete bool `json:"linksComplete"`
+	Passed        int  `json:"passed"`
+	Warnings      int  `json:"warnings"`
+	Errors        int  `json:"errors"`
+	Unchecked     int  `json:"unchecked"`
+	// Uncounted accessibility, privacy and staging link findings are listed below, but only
+	// --design includes them in the totals and in --fail-on.
+	Uncounted int             `json:"uncounted,omitempty"`
+	Findings  []model.Finding `json:"findings"`
 }
 
 type report struct {
@@ -92,7 +126,17 @@ type result struct {
 	Variants []variantResult `json:"variants,omitempty"`
 }
 
-func (r run) evaluate(m model.Message, c checks) report {
+// measured keeps the figures that help fix a finding. Any other detail could
+// quote the message.
+func measured(detail map[string]string) map[string]string {
+	kept := maps.Clone(detail)
+	maps.DeleteFunc(kept, func(key, _ string) bool {
+		return !slices.Contains([]string{"ratio", "color", "background", "suggested", "size"}, key)
+	})
+	return kept
+}
+
+func (r run) evaluate(m model.Message, c checks, design bool) report {
 	rep := report{summary: r.summarize(m), Failed: []string{}}
 	assert := func(name string, passed bool) {
 		rep.Assertions++
@@ -115,17 +159,22 @@ func (r run) evaluate(m model.Message, c checks) report {
 		case "link.unsupported", "link.limit", "inspection.incomplete", "inspection.limit":
 			in.LinksComplete = false
 		}
-		switch f.Severity {
-		case "passed":
+		switch {
+		case !design && !model.CountsByDefault(f.Rule):
+			if f.Severity == "warning" || f.Severity == "error" {
+				in.Uncounted++
+			}
+		case f.Severity == "passed":
 			in.Passed++
-		case "warning":
+		case f.Severity == "warning":
 			in.Warnings++
-		case "error":
+		case f.Severity == "error":
 			in.Errors++
 		default:
 			in.Unchecked++
 		}
 		f.Location, f.Message, f.Fix = r.label(f.Location), r.label(f.Message), r.label(f.Fix)
+		f.Detail = measured(f.Detail)
 		in.Findings = append(in.Findings, f)
 	}
 	links := make(map[string]bool)
@@ -150,6 +199,16 @@ func (r run) evaluate(m model.Message, c checks) report {
 	if c.PlainText {
 		assert("plainText", in.PlainText)
 	}
+	if c.Attachment != "" {
+		assert("attachment", slices.ContainsFunc(m.Attachments, func(a model.Attachment) bool {
+			matched, _ := path.Match(c.Attachment, a.Name)
+			return matched
+		}))
+	}
+	if c.MaxSize != "" {
+		limit, err := parseSize(c.MaxSize)
+		assert("maxSize", err == nil && m.Size <= limit)
+	}
 	in.Available = in.Passed+in.Warnings+in.Errors > 0
 	rep.Inspection = in
 	return rep
@@ -169,8 +228,11 @@ func (r run) execute(ctx context.Context, command string, o options) (result, er
 	if o.Tags, err = normalize(o.Tags); err != nil {
 		return result{}, err
 	}
-	if o.Links != nil && *o.Links < 0 || o.timeout < 0 {
+	if o.timeout < 0 {
 		return result{}, errors.New("link count and timeout must be nonnegative")
+	}
+	if err := o.checks.validate(); err != nil {
+		return result{}, err
 	}
 	if o.FailOn != "" && o.FailOn != "error" && o.FailOn != "warning" {
 		return result{}, errors.New("failOn must be error or warning")
@@ -213,7 +275,7 @@ func (r run) execute(ctx context.Context, command string, o options) (result, er
 			if !o.matches(&m) || !slices.Equal(match.Tags, m.Tags) {
 				return result{}, errors.New("tags or selection changed during comparison, retry the comparison")
 			}
-			rep := r.evaluate(m, o.checks)
+			rep := r.evaluate(m, o.checks, o.Design)
 			rep.Variant = r.label(o.Variants[i])
 			ok := rep.ok(o.FailOn, false)
 			res.Variants = append(res.Variants, variantResult{rep, ok})
@@ -235,7 +297,7 @@ func (r run) execute(ctx context.Context, command string, o options) (result, er
 			res.report = &report{summary: r.summarize(m), Failed: []string{}}
 			break
 		}
-		rep := r.evaluate(m, o.checks)
+		rep := r.evaluate(m, o.checks, o.Design)
 		res.OK = rep.ok(o.FailOn, command == "inspect")
 		res.report = &rep
 	default:

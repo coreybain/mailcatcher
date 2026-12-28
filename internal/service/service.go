@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -16,10 +17,13 @@ const usage = `Usage:
   mcatch service install --name NAME [--auto-update] [--mode listener|relay] [--dry-run]
   mcatch service check|update [--mode listener|relay] [--dry-run]
   mcatch service enable-updates|disable-updates [--mode listener|relay] [--dry-run]
+  mcatch service enable-management|disable-management [--dry-run]
   mcatch service status|uninstall [--mode listener|relay] [--dry-run]
 
 Listener is the default. Changes require root. Check and status are read-only.
-Automatic updates are opt-in. Uninstall keeps the private data directory.
+Automatic updates are opt-in. So is management, which lets readers paired with
+your relay update this listener, run diagnostics and change how long it keeps
+mail. It only installs newer signed releases. Uninstall keeps the private data directory.
 `
 
 // Main takes the arguments after "mcatch service" and returns an exit code.
@@ -37,7 +41,8 @@ func run(args []string, platform string, uid int, out, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
 		return 0
-	case "install", "status", "uninstall", "check", "update", "enable-updates", "disable-updates":
+	case "install", "status", "uninstall", "check", "update", "enable-updates", "disable-updates",
+		"enable-management", "disable-management", answer:
 	default:
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -63,6 +68,10 @@ func run(args []string, platform string, uid int, out, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
+	if *mode != "listener" && (strings.HasSuffix(action, "-management") || action == answer) {
+		fmt.Fprintln(stderr, "management is only for a listener")
+		return 2
+	}
 	if action == "install" && (strings.TrimSpace(name) == "" || strings.HasPrefix(name, "-") || !utf8.ValidString(name) ||
 		strings.ContainsFunc(name, unicode.IsControl)) {
 		fmt.Fprintln(stderr, "provide a non-empty, single-line --name that does not start with '-'")
@@ -82,7 +91,7 @@ func run(args []string, platform string, uid int, out, stderr io.Writer) int {
 	if c.smtp != "" {
 		fmt.Fprintln(out, "SMTP:", c.smtp)
 	}
-	m := manager{config: c, out: out, exec: execute, automatic: automatic}
+	m := manager{config: c, out: out, exec: execute, automatic: automatic, notice: 1500 * time.Millisecond}
 	if *dry {
 		fmt.Fprintln(out, "Dry run. No changes will be made.")
 		m.exec = func(path string, args ...string) (string, error) {

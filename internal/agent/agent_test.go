@@ -349,16 +349,16 @@ func TestPartialInspectionAndPrivacy(t *testing.T) {
 	n := 0
 	c := checks{Links: &n, HTTPSOnly: true}
 	m := model.Message{ID: "m1", Tags: []string{token}, Experiment: "https://example.test/one-time-link"}
-	rep := r.evaluate(m, c)
+	rep := r.evaluate(m, c, false)
 	if rep.Inspection.Available || rep.ok("", true) || rep.ok("warning", false) || len(rep.Failed) != 0 {
 		t.Fatal("unexpected unavailable inspection or zero-link result")
 	}
 	m.Findings = []model.Finding{{Severity: "unchecked", Rule: "inspection.incomplete"}, {Severity: "error", Rule: "link.limit", Location: "https://example.test/one-time-link", Fix: token}}
-	rep = r.evaluate(m, c)
+	rep = r.evaluate(m, c, false)
 	if len(rep.Failed) != 2 || !rep.Inspection.Available {
 		t.Fatal("asserted on a partial link list")
 	}
-	rep = r.evaluate(m, checks{})
+	rep = r.evaluate(m, checks{}, false)
 	if rep.ok("warning", false) || rep.ok("error", false) || !rep.ok("", true) {
 		t.Fatal("unexpected inspection threshold")
 	}

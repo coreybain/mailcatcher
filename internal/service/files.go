@@ -44,10 +44,10 @@ func (c config) installed() (bool, error) {
 	if c.mac {
 		header = plistHeader
 	}
-	return managedFile(c.file, header)
+	return c.managedFile(c.file, header)
 }
 
-func managedFile(path, header string) (bool, error) {
+func (c config) managedFile(path, header string) (bool, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -55,7 +55,7 @@ func managedFile(path, header string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || owner(info) != 0 || info.Mode().Perm()&0022 != 0 {
+	if !info.Mode().IsRegular() || owner(info) != c.root || info.Mode().Perm()&0022 != 0 {
 		return false, fmt.Errorf("unsafe service definition at %s", path)
 	}
 	body, err := os.ReadFile(path)

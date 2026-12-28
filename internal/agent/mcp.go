@@ -7,18 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"time"
-
-	"mailcatcher/internal/update"
 )
 
 type object = map[string]any
 
 type tool struct {
 	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
 	Description string `json:"description"`
 	InputSchema object `json:"inputSchema"`
+	Annotations object `json:"annotations,omitempty"`
 }
 
 func schema(required []string, fields ...string) object {
@@ -38,10 +39,16 @@ func schema(required []string, fields ...string) object {
 			property = object{"type": "integer", "minimum": 0, "default": 30000, "description": "Wait in milliseconds. Zero checks existing mail once."}
 		case "plainText", "httpsOnly":
 			property = object{"type": "boolean"}
+		case "design":
+			property = object{"type": "boolean", "description": "Count accessibility and privacy findings in failOn too."}
+		case "attachment":
+			property = object{"type": "string", "minLength": 1, "description": "File name pattern at least one attachment must match, like invoice-*.pdf."}
+		case "maxSize":
+			property = object{"type": "string", "minLength": 1, "description": "Largest encoded message size, like 60KB."}
 		case "failOn":
 			property = object{"type": "string", "enum": []string{"warning", "error"}}
 		case "checks":
-			property = schema([]string{}, "contains", "links", "plainText", "httpsOnly")
+			property = schema([]string{}, "contains", "links", "plainText", "httpsOnly", "attachment", "maxSize")
 		}
 		properties[field] = property
 	}
@@ -49,22 +56,22 @@ func schema(required []string, fields ...string) object {
 }
 
 var tools = []tool{
-	{"start_run", "Create a private test run before sending mail. Configure the sender with the returned local SMTP settings. Keep this MCP connection open.",
-		schema([]string{"project", "name"}, "project", "name")},
-	{"list_mail", "List capture IDs and metadata in this run. Filter by exact subject, experiment and all tags.",
-		schema([]string{"run"}, "run", "subject", "experiment", "tags")},
-	{"wait_for_mail", "Find exactly one capture in this run. Search existing mail first. All tags must match. Use message as the ID for later calls.",
-		schema([]string{"run"}, "run", "subject", "experiment", "tags", "timeoutMs")},
-	{"check_mail", "Assert literal body content, distinct link count, plain text or absolute HTTPS destinations. No links are opened.",
-		schema([]string{"run", "id"}, "run", "id", "contains", "links", "plainText", "httpsOnly", "failOn")},
-	{"inspect_mail", "Show findings, fixes, encoded size and SMTP time. Set failOn to make warnings or errors fail the test.",
-		schema([]string{"run", "id"}, "run", "id", "failOn")},
-	{"tag_mail", "Replace a capture's tags. Pass an empty array to clear them.",
-		schema([]string{"run", "id", "tags"}, "run", "id", "tags")},
-	{"compare_mail", "Select two distinct captures by variant tag in A/B order within one experiment. Run identical checks on both.",
-		schema([]string{"run", "experiment", "variants"}, "run", "experiment", "variants", "subject", "tags", "checks", "failOn", "timeoutMs")},
-	{"end_run", "Stop this run's SMTP listener and discard its credentials.",
-		schema([]string{"run"}, "run")},
+	{Name: "start_run", Description: "Create a private test run before sending mail. Configure the sender with the returned local SMTP settings. Keep this MCP connection open.",
+		InputSchema: schema([]string{"project", "name"}, "project", "name")},
+	{Name: "list_mail", Description: "List capture IDs and metadata in this run. Filter by exact subject, experiment and all tags.",
+		InputSchema: schema([]string{"run"}, "run", "subject", "experiment", "tags")},
+	{Name: "wait_for_mail", Description: "Find exactly one capture in this run. Search existing mail first. All tags must match. Use message as the ID for later calls.",
+		InputSchema: schema([]string{"run"}, "run", "subject", "experiment", "tags", "timeoutMs")},
+	{Name: "check_mail", Description: "Assert literal body content, distinct link count, plain text, absolute HTTPS destinations, an attachment name or a largest size. No links are opened.",
+		InputSchema: schema([]string{"run", "id"}, "run", "id", "contains", "links", "plainText", "httpsOnly", "attachment", "maxSize", "failOn", "design")},
+	{Name: "inspect_mail", Description: "Show findings, fixes, encoded size and SMTP time. Set failOn to make warnings or errors fail the test.",
+		InputSchema: schema([]string{"run", "id"}, "run", "id", "failOn", "design")},
+	{Name: "tag_mail", Description: "Replace a capture's tags. Pass an empty array to clear them.",
+		InputSchema: schema([]string{"run", "id", "tags"}, "run", "id", "tags")},
+	{Name: "compare_mail", Description: "Select two distinct captures by variant tag in A/B order within one experiment. Run identical checks on both.",
+		InputSchema: schema([]string{"run", "experiment", "variants"}, "run", "experiment", "variants", "subject", "tags", "checks", "failOn", "design", "timeoutMs")},
+	{Name: "end_run", Description: "Stop this run's SMTP listener and discard its credentials.",
+		InputSchema: schema([]string{"run"}, "run")},
 }
 
 type arguments struct {
@@ -153,28 +160,15 @@ func toolResult(id json.RawMessage, data any, err error) object {
 	}
 	text, _ := json.Marshal(data)
 	return success(id, object{
+		"resultType":        "complete",
 		"content":           []object{{"type": "text", "text": string(text)}},
 		"structuredContent": data, "isError": err != nil || isMail && !res.OK,
 	})
 }
 
-func initialize(req request) object {
-	var params struct{ ProtocolVersion string }
-	json.Unmarshal(req.Params, &params)
-	switch params.ProtocolVersion {
-	case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
-	default:
-		params.ProtocolVersion = "2025-11-25"
-	}
-	return success(req.ID, object{
-		"protocolVersion": params.ProtocolVersion,
-		"serverInfo":      object{"name": "mcatch", "version": update.Version},
-		"capabilities":    object{"tools": object{}},
-	})
-}
-
 type session struct {
 	listener
+	fixes    FixSource
 	runs     map[string]run
 	pending  map[string]context.CancelFunc
 	finished chan object
@@ -206,16 +200,27 @@ func (s *session) handle(ctx context.Context, line []byte) object {
 	if id[0] != '"' && id[0] != '-' && (id[0] < '0' || id[0] > '9') {
 		return rpcError(nil, -32600, "Invalid request ID")
 	}
+	if version := req.version(); version != "" && !slices.Contains(stdioVersions, version) {
+		return unsupported(id, stdioVersions, version)
+	}
 	switch req.Method {
 	case "initialize":
-		return initialize(req)
+		return initialize(req, stdioVersions, stdioGuidance)
+	case "server/discover":
+		return discover(id, stdioVersions, stdioGuidance)
 	case "ping":
 		return success(id, object{})
 	case "tools/list":
-		return success(id, object{"tools": tools})
+		return listTools(id, slices.Concat(tools, fixTools))
 	case "tools/call":
 	default:
 		return rpcError(id, -32601, "Method not found")
+	}
+	var call toolCall
+	if json.Unmarshal(req.Params, &call) == nil && isFixTool(call.Name) && s.pending[string(id)] == nil {
+		return s.background(ctx, id, func(ctx context.Context) object {
+			return finish(id, callFix(ctx, s.fixes, call.Name, call.Arguments, localLimits))
+		})
 	}
 	name, a, ok := parseCall(req.Params)
 	if !ok || s.pending[string(id)] != nil {
@@ -241,24 +246,30 @@ func (s *session) handle(ctx context.Context, line []byte) object {
 	}
 	cmd := map[string]string{"check_mail": "check", "inspect_mail": "inspect", "tag_mail": "tag", "list_mail": "list", "compare_mail": "compare", "wait_for_mail": "wait"}[name]
 	if (cmd == "wait" || cmd == "compare") && a.timeout > 0 {
-		pollCtx, cancel := context.WithCancel(ctx)
-		s.pending[string(id)] = cancel
-		s.workers.Go(func() {
-			res, err := r.execute(pollCtx, cmd, a.options)
-			select {
-			case s.finished <- toolResult(id, res, err):
-			case <-ctx.Done():
-			}
+		return s.background(ctx, id, func(ctx context.Context) object {
+			res, err := r.execute(ctx, cmd, a.options)
+			return toolResult(id, res, err)
 		})
-		return nil
 	}
 	res, err := r.execute(ctx, cmd, a.options)
 	return toolResult(id, res, err)
 }
 
+func (s *session) background(ctx context.Context, id json.RawMessage, work func(context.Context) object) object {
+	cancellable, cancel := context.WithCancel(ctx)
+	s.pending[string(id)] = cancel
+	s.workers.Go(func() {
+		select {
+		case s.finished <- work(cancellable):
+		case <-ctx.Done():
+		}
+	})
+	return nil
+}
+
 func (l listener) serveMCP(parent context.Context, in io.Reader, out io.Writer) (err error) {
 	ctx, cancel := context.WithCancel(parent)
-	s := session{listener: l, runs: map[string]run{}, pending: map[string]context.CancelFunc{}, finished: make(chan object)}
+	s := session{listener: l, fixes: connection{}, runs: map[string]run{}, pending: map[string]context.CancelFunc{}, finished: make(chan object)}
 	defer func() {
 		cancel()
 		s.workers.Wait()

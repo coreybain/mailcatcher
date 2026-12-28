@@ -28,6 +28,9 @@ android {
         applicationId = "app.mailcatcher.android"
         minSdk = 28
         targetSdk = 35
+        val fleet = providers.environmentVariable("MCATCH_FLEET_URL").orNull.orEmpty()
+        require(fleet.isEmpty() || Regex("https://[A-Za-z0-9.-]+(:[0-9]+)?").matches(fleet))
+        buildConfigField("String", "FLEET_URL", "\"$fleet\"")
         versionCode = 1
         versionName = "0.1.0"
     }

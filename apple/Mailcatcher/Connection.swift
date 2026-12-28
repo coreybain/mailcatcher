@@ -63,6 +63,9 @@ final class Listener {
         return URL.applicationSupportDirectory.appending(path: "Mailcatcher/Listener", directoryHint: .isDirectory)
     }
     private var child: Process?
+    var exited: Bool { child?.isRunning == false }
+
+    static var computerName: String { Host.current().localizedName ?? ProcessInfo.processInfo.hostName }
 
     func start() async throws -> Client {
         let root = Self.directory
@@ -78,6 +81,16 @@ final class Listener {
         if let existing = try? owner(), let status = try? await existing.status(), status.mode == "listener" {
             return existing
         }
+        // A boot service owns its own inbox. Never start a competing helper.
+        do {
+            _ = try await Client(server: Self.address).status()
+            throw ClientError("Another service is using port 1080.")
+        } catch is AccessDenied {
+            throw ClientError("A listener is already running. Pair with the system listener to use it.")
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            // The bundled listener can claim the port.
+        }
+        try Task.checkCancellation()
         let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/mcatch")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             throw ClientError("This build doesn’t include the listener. Build mcatch and rebuild the Mac app.")

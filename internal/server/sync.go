@@ -20,13 +20,27 @@ import (
 	"mailcatcher/internal/store"
 )
 
-type upstream struct{ URL, Token string }
+type upstream struct {
+	URL, Token string
+	DeviceID   string
+	Paused     bool
+}
 type uploader struct {
 	mu         sync.RWMutex
 	config     upstream
 	state      string
 	generation uint64
 	cancel     context.CancelFunc
+	commands   context.CancelFunc // stops waiting for or running a command
+}
+
+func (u *uploader) interrupt() {
+	if u.cancel != nil {
+		u.cancel()
+	}
+	if u.commands != nil {
+		u.commands()
+	}
 }
 
 func (s *Server) setState(generation uint64, state string) {
@@ -78,7 +92,10 @@ func (u upstream) request(ctx context.Context, route string, body, out any) (int
 	return res.StatusCode, err
 }
 func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Device) {
-	var in struct{ URL, Name string }
+	var in struct {
+		URL, Name string
+		Webbuildr bool
+	}
 	if !decode(w, r, &in, 4096) {
 		return
 	}
@@ -99,19 +116,36 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Device) {
 	previous := s.syncer.state
 	s.syncer.generation++
 	generation := s.syncer.generation
-	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	window := 2 * time.Minute
+	if in.Webbuildr {
+		window = webbuildrWindow
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, window)
 	s.syncer.cancel = cancel
 	s.syncer.state = "pending"
 	s.syncer.mu.Unlock()
-	var challenge struct{ ID, Secret, Code string }
+	var challenge struct{ ID, Secret, Code, SignIn string }
 	relay := upstream{URL: u.Scheme + "://" + u.Host}
-	_, err = relay.request(ctx, "/v1/pair", object{"name": in.Name, "role": "uploader"}, &challenge)
+	body := object{"name": in.Name, "role": "uploader"}
+	if in.Webbuildr {
+		body["webbuildr"] = true
+	}
+	_, err = relay.request(ctx, "/v1/pair", body, &challenge)
+	reply := object{"id": challenge.ID, "code": challenge.Code}
+	if in.Webbuildr {
+		login, parseErr := url.Parse(challenge.SignIn)
+		if parseErr != nil || login.User != nil || login.Scheme != "https" || login.Hostname() == "" || challenge.SignIn != "https://"+login.Host+"/signin/?request="+challenge.ID {
+			err = errors.New("invalid Webbuildr sign-in URL")
+		}
+		reply["signIn"] = challenge.SignIn
+	}
 	if err != nil || len(challenge.ID) != 22 || len(challenge.Code) != 6 || challenge.Secret == "" {
 		cancel()
 		s.setState(generation, previous)
 		fail(w, 502, "could not request pairing on that relay")
 		return
 	}
+	relay.DeviceID = challenge.ID
 	relay.Token = challenge.Secret
 	s.wg.Go(func() {
 		defer cancel()
@@ -138,7 +172,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Device) {
 			}
 		}
 	})
-	respond(w, 200, object{"id": challenge.ID, "code": challenge.Code})
+	respond(w, 200, reply)
 }
 
 func (s *Server) finishPair(relay upstream, generation uint64) {
@@ -156,7 +190,7 @@ func (s *Server) finishPair(relay upstream, generation uint64) {
 	s.syncer.mu.Unlock()
 	// The relay issued a token while the user cancelled, or we couldn't
 	// persist this approval. Remove only that unused grant.
-	if err := s.db.QueueRetirement(store.Retirement(relay)); err != nil {
+	if err := s.db.QueueRetirement(store.Retirement{URL: relay.URL, Token: relay.Token}); err != nil {
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
 		_, _ = relay.request(ctx, "/v1/uploader/retire", object{}, nil)
@@ -171,6 +205,44 @@ func (s *Server) notifyRetirement() {
 	}
 }
 
+// Pausing retains the grant and the encrypted outbox. Only disconnect
+// retires the grant and clears the queue.
+func (s *Server) setUploads(w http.ResponseWriter, r *http.Request, _ Device) {
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decode(w, r, &in, 1024) {
+		return
+	}
+	if in.Enabled == nil {
+		fail(w, 400, "enabled is required")
+		return
+	}
+	s.syncer.mu.Lock()
+	defer s.syncer.mu.Unlock()
+	next := s.syncer.config
+	if next.Token == "" || s.syncer.state == "pending" || s.syncer.state == "revoked" || s.syncer.state == "expired" {
+		fail(w, 409, "Pair this workstation for uploads first.")
+		return
+	}
+	if next.Paused == *in.Enabled {
+		next.Paused = !*in.Enabled
+		if err := s.db.Save("upstream", next); err != nil {
+			fail(w, 500, "Could not save the upload setting.")
+			return
+		}
+		s.syncer.generation++
+		s.syncer.interrupt()
+		s.syncer.config = next
+		s.syncer.state = "paused"
+		if !next.Paused {
+			s.syncer.state = "connecting"
+			s.notify()
+		}
+	}
+	respond(w, 200, object{"ok": true})
+}
+
 func (s *Server) disconnect(w http.ResponseWriter, r *http.Request, _ Device) {
 	s.syncer.mu.Lock()
 	defer s.syncer.mu.Unlock()
@@ -179,9 +251,7 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request, _ Device) {
 		return
 	}
 	s.syncer.generation++
-	if s.syncer.cancel != nil {
-		s.syncer.cancel()
-	}
+	s.syncer.interrupt()
 	s.syncer.config = upstream{}
 	s.syncer.state = "off"
 	s.notifyRetirement()
@@ -201,7 +271,7 @@ func (s *Server) retireLoop() {
 					return
 				}
 				ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-				status, err := upstream(grant).request(ctx, "/v1/uploader/retire", object{}, nil)
+				status, err := (upstream{URL: grant.URL, Token: grant.Token}).request(ctx, "/v1/uploader/retire", object{}, nil)
 				cancel()
 				if err == nil || status == http.StatusUnauthorized {
 					_ = s.db.Retired(id)
@@ -227,6 +297,7 @@ type transfer struct {
 	CapturedAt                          time.Time
 	Revision                            uint64
 	SMTPMillis                          int64
+	RunNumber                           int `json:",omitempty"` // only for a relay that knows it
 }
 
 func payload(p store.Pending) transfer {
@@ -249,7 +320,7 @@ func (s *Server) syncLoop() {
 		}
 		s.syncer.mu.Lock()
 		relay, state, generation := s.syncer.config, s.syncer.state, s.syncer.generation
-		if relay.Token == "" || state == "pending" || state == "revoked" || state == "expired" {
+		if relay.Token == "" || relay.Paused || state == "pending" || state == "revoked" || state == "expired" {
 			s.syncer.mu.Unlock()
 			continue
 		}
@@ -279,16 +350,32 @@ func (s *Server) syncLoop() {
 
 func (s *Server) drain(ctx context.Context, relay upstream) (int, error) {
 	beat := func() (int, error) {
-		var receipts map[string]string
+		var receipts, markReceipts map[string]string
 		// Bound each batch so a stream of remote edits cannot delay uploads.
 		for batch := 0; ; batch++ {
-			var response struct{ Edits []store.TagEdit }
+			var response heartbeatReply
 			body := object{"pending": s.db.Pending(), "expiredUploads": s.db.ExpiredUploads()}
 			if len(receipts) > 0 {
 				body["receipts"] = receipts
 			}
-			status, err := relay.request(ctx, "/v1/heartbeat", body, &response)
-			if err != nil || len(response.Edits) == 0 || batch == 4 {
+			// Older relays reject unknown fields. Only one that sent marks
+			// gets receipts for them.
+			if len(markReceipts) > 0 {
+				body["markReceipts"] = markReceipts
+			}
+			status, err := s.beat(ctx, relay, body, &response)
+			// Older listeners did not save the uploader ID at pairing time.
+			if err == nil && relay.DeviceID == "" && response.DeviceID != "" {
+				s.syncer.mu.Lock()
+				if ctx.Err() == nil && s.syncer.config == relay {
+					relay.DeviceID = response.DeviceID
+					if err = s.db.Save("upstream", relay); err == nil {
+						s.syncer.config = relay
+					}
+				}
+				s.syncer.mu.Unlock()
+			}
+			if err != nil || len(response.Edits)+len(response.Marks) == 0 || batch == 4 {
 				return status, err
 			}
 			s.syncer.mu.RLock()
@@ -297,11 +384,14 @@ func (s *Server) drain(ctx context.Context, relay upstream) (int, error) {
 				return 0, ctx.Err()
 			}
 			receipts, err = s.db.ApplyEdits(response.Edits)
+			if err == nil {
+				markReceipts, err = s.db.ApplyMarks(response.Marks)
+			}
 			s.syncer.mu.RUnlock()
 			if err != nil {
 				return 0, err
 			}
-			if len(receipts) == 0 {
+			if len(receipts)+len(markReceipts) == 0 {
 				return status, nil
 			}
 		}
@@ -334,7 +424,11 @@ func (s *Server) drain(ctx context.Context, relay upstream) (int, error) {
 		if p.History {
 			route += "?history=1"
 		}
-		code, err := relay.request(ctx, route, payload(p), nil)
+		body := payload(p)
+		if s.advertised(relay, "runNumber") {
+			body.RunNumber = p.Message.RunNumber
+		}
+		code, err := relay.request(ctx, route, body, nil)
 		if err != nil && code != http.StatusGone {
 			switch code {
 			case 400, 409, 413, 422:
@@ -370,11 +464,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, d Device) {
 	suffix, ok := strings.CutPrefix(in.ID, fmt.Sprintf("%019d_", in.CapturedAt.UnixNano()))
 	random, err := base64.RawURLEncoding.DecodeString(suffix)
 	origin, originErr := base64.RawURLEncoding.DecodeString(in.Origin)
-	if originErr != nil || len(origin) != 32 || !ok || err != nil || len(random) != 16 || len(in.Raw) > capture.MaxMessageBytes || len(in.RcptTo) > 100 || in.Revision == 0 || in.SMTPMillis < 0 || in.CapturedAt.After(time.Now().Add(5*time.Minute)) {
+	if originErr != nil || len(origin) != 32 || !ok || err != nil || len(random) != 16 || len(in.Raw) > capture.MaxMessageBytes || len(in.RcptTo) > 100 || in.Revision == 0 || in.SMTPMillis < 0 || in.RunNumber < 0 || in.RunNumber > maxRunNumber || in.CapturedAt.After(time.Now().Add(5*time.Minute)) {
 		fail(w, 400, "invalid capture")
 		return
 	}
-	if !in.CapturedAt.After(time.Now().Add(-s.cfg.Retention)) {
+	if !in.CapturedAt.After(time.Now().Add(-s.db.Retention())) {
 		fail(w, http.StatusGone, "capture expired")
 		return
 	}
@@ -386,6 +480,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, d Device) {
 	m := capture.Parse(in.Raw, in.MailFrom, in.RcptTo)
 	m.ID, m.CapturedAt, m.Workstation = in.ID, in.CapturedAt, d.Name
 	m.Project, m.Run, m.RunName, m.Tags, m.SMTPMillis = in.Project, in.Run, in.RunName, tags, in.SMTPMillis
+	if m.Run != "" {
+		m.RunNumber = in.RunNumber
+	}
 	created, err := s.db.ReceiveNew(m, digest(in.Origin), in.Revision, d.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -403,9 +500,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, d Device) {
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, _ Device) {
 	var in struct {
 		Pending, ExpiredUploads int
-		Receipts                map[string]string
+		Receipts, MarkReceipts  map[string]string
+		*Report
+		Results []commandResult
 	}
-	if !decode(w, r, &in, 8192) {
+	if !decode(w, r, &in, 64<<10) {
 		return
 	}
 	key := digest(bearer(r))
@@ -416,9 +515,13 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, _ Device) {
 		fail(w, 401, "device revoked")
 		return
 	}
+	if c := s.commands[d.ID]; c != nil {
+		s.settleLocked(c, d, time.Now().UTC()) // Judge the silence before this ends it.
+	}
 	d.LastSeen = time.Now().UTC().Format(time.RFC3339Nano)
 	d.Pending = in.Pending
 	d.ExpiredUploads = in.ExpiredUploads
+	d.Report = in.Report.tidy()
 	if d.Pending == 0 {
 		d.LastSync = d.LastSeen
 	}
@@ -427,10 +530,16 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, _ Device) {
 		fail(w, 500, "could not record last sync")
 		return
 	}
+	s.progressLocked(d, key, in.Results)
 	edits, err := s.db.Edits(d.ID, in.Receipts)
 	if err != nil {
 		fail(w, 500, "could not read tag updates")
 		return
 	}
-	respond(w, 200, object{"ok": true, "edits": edits})
+	marks, err := s.db.MarkEdits(d.ID, in.MarkReceipts)
+	if err != nil {
+		fail(w, 500, "could not read project updates")
+		return
+	}
+	respond(w, 200, object{"ok": true, "edits": edits, "marks": marks, "deviceID": d.ID, "features": s.features(), "time": time.Now().UTC()})
 }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.Instant
@@ -29,7 +30,7 @@ import org.json.JSONArray
 internal data class Reader(val mail: Mail, val page: String, val value: String?) {
     companion object {
         suspend fun load(mail: Mail) = withContext(Dispatchers.Default) {
-            val page = if (mail.html.isBlank()) "" else safeHtml(mail.html)
+            val page = if (mail.html.isBlank()) "" else safeHtml(mail.html, mail.styles)
             Reader(mail, page, mail.quickValue())
         }
     }
@@ -50,6 +51,25 @@ internal fun Mail.mappingKey(link: String): String {
 
 internal class InboxModel(app: Application) : AndroidViewModel(app) {
     private val vault = Vault(app)
+    private val permissions = app.getSharedPreferences("image-permissions", Application.MODE_PRIVATE)
+    var trustedImages by mutableStateOf(permissions.getStringSet("hosts", null)?.toSet().orEmpty())
+        private set
+
+    fun trustImages(host: String, trust: Boolean) {
+        trustedImages = if (trust) trustedImages + host else trustedImages - host
+        permissions.edit().putStringSet("hosts", trustedImages).apply()
+    }
+
+    suspend fun previewImages(mail: Mail, hosts: List<String>): ImagePreview {
+        val account = checkNotNull(connection)
+        val result = Relay(account).previewImages(mail.id, hosts)
+        val preview = withContext(Dispatchers.Default) {
+            ImagePreview(safeHtml(result.getString("html"), mail.styles), result.getInt("failed") > 0)
+        }
+        check(connection === account)
+        return preview
+    }
+
     private val refreshLock = Mutex()
     private val optionLock = Mutex()
     private var pendingRoute: String? = null
@@ -65,12 +85,15 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
     private var detailJob: Job? = null
     private var compareJob: Job? = null
     private var approveJob: Job? = null
+    private var lastStatus: JSONObject? = null
     private var options by mutableStateOf(JSONObject())
     var initialized by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
         private set
     var refreshBusy by mutableStateOf(false)
+        private set
+    var signIn by mutableStateOf<String?>(null)
         private set
     var pairCode by mutableStateOf<String?>(null)
         private set
@@ -84,6 +107,12 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         private set
     var messages by mutableStateOf(emptyList<Mail>())
         private set
+    var logos by mutableStateOf(emptyMap<String, ImageBitmap?>())
+        private set
+    val projects get() = (messages.map { it.displayProject } + fleet?.projects.orEmpty().keys).distinct()
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, ::projectTitle))
+    fun projectTitle(name: String) = fleet?.title(name) ?: name
+    fun projectSettings(name: String) = fleet?.settings?.get(name)
     var approvals by mutableStateOf(emptyList<Approval>())
         private set
     var approvalError by mutableStateOf<String?>(null)
@@ -137,10 +166,19 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun applySnapshot(snapshot: Snapshot, cached: Boolean) {
         val active = connection
-        val retained = withContext(Dispatchers.Default) { snapshot.retained() }
+        val known = fleet?.settings.orEmpty()
+        val decoded = logos
+        val (retained, images) = withContext(Dispatchers.Default) {
+            snapshot.retained() to snapshot.fleet.settings.filterValues { it.logo.isNotEmpty() }.mapValues { (name, next) ->
+                if (name in decoded && known[name]?.logo == next.logo) decoded[name] else decodeLogo(next.logo)
+            }
+        }
         if (connection !== active) return
+        logos = images
+        lastStatus = snapshot.status
         fleet = snapshot.fleet
         messages = retained
+        if (filter.project != null && filter.project !in projects) filter = filter.copy(project = null)
         savedAt = Instant.ofEpochMilli(snapshot.time)
         offline = cached
     }
@@ -213,7 +251,7 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         if (!refreshLock.tryLock()) return
         refreshBusy = true
         try {
-            val snap = Relay(c).inbox()
+            val snap = Relay(c).inbox(lastStatus)
             withContext(Dispatchers.IO) { vault.saveList(c, snap) }
             if (c !== connection) return
             applySnapshot(snap, false)
@@ -228,13 +266,14 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (connection !== c) return
             }
+            if (selected in snap.fleet.trashed) closeMail()
             val visible = reader
             if (visible != null) {
                 val summary = messages.find { it.id == visible.mail.id }
-                if (summary == null && !visible.mail.captured.plusSeconds(snap.fleet.retentionSeconds).isAfter(Instant.now())) {
+                if (summary == null && !snap.fleet.keeps(visible.mail)) {
                     closeMail()
-                } else if (summary != null && summary.tags != visible.mail.tags) {
-                    reader = visible.copy(mail = visible.mail.copy(tags = summary.tags))
+                } else if (summary != null && (summary.tags != visible.mail.tags || summary.project != visible.mail.project)) {
+                    reader = visible.copy(mail = visible.mail.copy(tags = summary.tags, project = summary.project, projectSender = summary.projectSender))
                 }
             }
         } catch (e: Exception) {
@@ -244,9 +283,7 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
                 forget()
             } else {
                 offline = true
-                val now = Instant.now()
-                val retentionSeconds = fleet?.retentionSeconds ?: 86400L
-                val retained = messages.filter { now.isBefore(it.captured.plusSeconds(retentionSeconds)) }
+                val retained = messages.filter { fleet?.keeps(it) != false }
                 if (retained.size < messages.size) {
                     if (selected != null && retained.none { it.id == selected }) closeMail()
                     messages = retained
@@ -260,12 +297,25 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun saveProject(name: String, senders: List<String>, previous: List<String>?, remove: Boolean) {
+        val account = checkNotNull(connection)
+        refreshLock.withLock {
+            check(connection === account)
+            val rules = Relay(account).editProject(name, senders, previous, remove)
+            check(connection === account)
+            fleet = fleet?.copy(projects = rules)
+            filter = filter.afterEditing(name, remove)
+        }
+        // Only the relay knows its domain, recipient and keyword rules. Fetch its assignments instead of guessing here.
+        refresh()
+    }
+
     fun reload() = viewModelScope.launch {
         refresh()
         loadApprovals()
     }
 
-    fun connect(url: String, name: String, token: String?) {
+    fun connect(url: String, name: String, token: String?, webbuildr: Boolean = false) {
         if (busy || connection != null) return
         problem = null
         busy = true
@@ -278,9 +328,10 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     require(name.isNotBlank()) { "Give this phone a name." }
                     val relay = Relay(Connection(server, ""))
-                    val pair = relay.requestPair(name.trim())
+                    val pair = relay.requestPair(name.trim(), webbuildr)
+                    signIn = pair.signIn
                     pairCode = pair.code
-                    val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2)
+                    val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(if (webbuildr) 10 else 2)
                     var result: String? = null
                     while (System.nanoTime() < deadline && result == null) {
                         delay(2_000)
@@ -302,6 +353,7 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
                 problem = e.userMessage()
             } finally {
                 busy = false
+                signIn = null
                 pairCode = null
             }
         }
@@ -325,7 +377,9 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         approvals = emptyList()
         approvalError = null
         savedAt = null
+        lastStatus = null
         fleet = null
+        logos = emptyMap()
         offline = false
         filter = MailFilter()
         problem = null
@@ -412,6 +466,7 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         selected = id
         detailJob = viewModelScope.launch {
             try {
+                require(id !in fleet?.trashed.orEmpty()) { "This message is in Trash." }
                 val retentionSeconds = fleet?.retentionSeconds ?: 86400L
                 val cached = summary?.let { withContext(Dispatchers.IO) { vault.body(c, it) } }
                 if (!fromAlert && cached != null) {
@@ -475,7 +530,7 @@ internal class InboxModel(app: Application) : AndroidViewModel(app) {
         compareJob = viewModelScope.launch {
             try {
                 val relay = Relay(c)
-                val pair = matchPair(current, relay.experiment(current))
+                val pair = matchPair(current, relay.experiment(current).filter { it.id !in fleet?.trashed.orEmpty() })
                 suspend fun read(id: String) = Reader.load(Mail.parse(relay.detail(id)))
                 val first = read(pair.first.id)
                 val second = read(pair.second.id)

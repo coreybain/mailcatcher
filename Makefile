@@ -1,7 +1,7 @@
 GO ?= go
 JOBS ?= 3
 APP := Mailcatcher
-XCB := xcodebuild -project apple/$(APP).xcodeproj -scheme $(APP) -configuration Release -jobs $(JOBS)
+XCB := xcodebuild -project apple/$(APP).xcodeproj -scheme $(APP) -configuration Release -jobs $(JOBS) MCATCH_FLEET_URL="$(MCATCH_FLEET_URL)"
 BIN ?= $(CURDIR)/build/mcatch
 OUT ?= dist
 MAC_BUILD ?= build/apple
@@ -82,3 +82,8 @@ android-test:
 
 demo: build
 	"$(BIN)" run --project Harbour --name "Cabin booking" -- python3 examples/booking.py --inbox
+
+.PHONY: link-test
+link-test: build
+	@test -n "$(WEBBUILDR_DIR)" || { echo 'Set WEBBUILDR_DIR to the Webbuildr checkout.' >&2; exit 1; }
+	cd "$(WEBBUILDR_DIR)" && NODE_ENV=test MCATCH_BINARY="$(abspath $(BIN))" node --import tsx "$(CURDIR)/connect/test.mjs"

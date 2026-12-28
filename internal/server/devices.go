@@ -14,7 +14,6 @@ import (
 	"unicode"
 
 	"mailcatcher/internal/store"
-	"mailcatcher/internal/update"
 )
 
 type Device struct {
@@ -25,6 +24,8 @@ type Device struct {
 	LastSeen       string `json:"lastSeen,omitempty"`
 	LastSync       string `json:"lastSync,omitempty"`
 	Pending        int    `json:"pending"`
+	// Report is missing for a reader and for a listener that predates it.
+	*Report
 }
 
 func bearer(r *http.Request) string {
@@ -66,18 +67,26 @@ func (s *Server) allow(roles string, handler func(http.ResponseWriter, *http.Req
 }
 
 type pairing struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Role     string `json:"role"`
-	Code     string `json:"code"`
-	secret   string
-	until    time.Time
-	approved bool
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Code      string `json:"code"`
+	secret    string
+	until     time.Time
+	approved  bool
+	webbuildr bool
 }
 
 func (s *Server) requestPair(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Name, Role string }
+	var in struct {
+		Name, Role string
+		Webbuildr  bool
+	}
 	if !decode(w, r, &in, 4096) {
+		return
+	}
+	if in.Webbuildr && s.link == nil {
+		fail(w, 409, "Webbuildr sign-in is not configured for this fleet")
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
@@ -98,8 +107,14 @@ func (s *Server) requestPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := &pairing{ID: store.Random(16), Name: in.Name, Role: in.Role, Code: fmt.Sprintf("%06d", n), secret: store.Random(32), until: time.Now().Add(2 * time.Minute)}
+	result := object{"id": p.ID, "code": p.Code, "secret": p.secret}
+	if in.Webbuildr {
+		p.webbuildr = true
+		p.until = time.Now().Add(webbuildrWindow)
+		result["signIn"] = s.link.Origin + "/signin/?request=" + p.ID
+	}
 	s.requests[p.ID] = p
-	respond(w, 201, object{"id": p.ID, "code": p.Code, "secret": p.secret})
+	respond(w, 201, result)
 }
 
 func (s *Server) pendingPairs(w http.ResponseWriter, r *http.Request, _ Device) {
@@ -177,39 +192,78 @@ func (s *Server) removeDevice(w http.ResponseWriter, id string) {
 			fail(w, 500, "could not revoke access")
 			return
 		}
+		s.dropCommandLocked(id)
 		respond(w, 200, object{"ok": true})
 		return
 	}
 	fail(w, 404, "device not found")
 }
-func (s *Server) status(w http.ResponseWriter, r *http.Request, _ Device) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request, current Device) {
 	mode := "listener"
 	workstations := []Device{}
+	readers := []Device{}
 	s.mu.Lock()
 	activeRuns := len(s.runs)
 	if s.cfg.Relay {
 		mode = "relay"
-		for _, d := range s.devices {
-			if d.Role == "uploader" {
+		for key, d := range s.devices {
+			switch d.Role {
+			case "uploader":
 				workstations = append(workstations, d)
+			case "reader":
+				if d.ID == current.ID {
+					d.LastSeen = time.Now().UTC().Format(time.RFC3339Nano)
+					s.devices[key] = d
+				}
+				readers = append(readers, d)
 			}
 		}
 	}
 	s.mu.Unlock()
-	slices.SortFunc(workstations, func(a, b Device) int { return strings.Compare(a.Name, b.Name) })
+	order := func(a, b Device) int {
+		if a.Name == b.Name {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return strings.Compare(a.Name, b.Name)
+	}
+	slices.SortFunc(workstations, order)
+	slices.SortFunc(readers, order)
 	s.syncer.mu.RLock()
-	state, origin := s.syncer.state, s.syncer.config.URL
+	state, upstream := s.syncer.state, s.syncer.config
 	s.syncer.mu.RUnlock()
 	if state == "" {
 		state = "off"
 	}
 	retired, _ := s.db.Retirements()
-	respond(w, 200, object{
-		"version": update.Version, "activeRuns": activeRuns,
+	status := object{
+		"version": s.cfg.version, "activeRuns": activeRuns,
 		"pendingRevocations": len(retired), "mode": mode, "name": s.cfg.Name,
-		"smtp": s.SMTPAddress(), "relayState": state, "relayURL": origin,
+		"smtp": s.SMTPAddress(), "relayState": state, "relayURL": upstream.URL,
 		"expiredUploads": s.db.ExpiredUploads(), "pending": s.db.Pending(),
-		"retentionHours": int(s.cfg.Retention.Hours()), "retentionSeconds": int64(s.cfg.Retention / time.Second),
-		"workstations": workstations,
-	})
+		"retentionHours": int(s.db.Retention().Hours()), "retentionSeconds": int64(s.db.Retention() / time.Second),
+		"workstations": workstations, "readers": readers, "deviceID": current.ID, "webbuildr": s.link != nil,
+	}
+	status["features"] = s.features()
+	s.libraryStatus(status)
+	if !s.cfg.Relay {
+		status["uploaderID"] = upstream.DeviceID
+		status["canToggleUploads"] = current.Role == "owner"
+	}
+	if r.URL.Query().Get("projects") == "1" {
+		catalog, err := s.db.CatalogSince(r.URL.Query().Get("projectRevision"))
+		if err != nil {
+			fail(w, 500, "cannot read projects")
+			return
+		}
+		status["projectRevision"] = catalog.Revision
+		if catalog.Projects != nil {
+			status["projectAssignments"] = catalog.Assignments
+			status["projects"], status["projectSettings"] = catalog.Projects, catalog.Settings
+		}
+		status["savedIDs"], status["trashedIDs"] = catalog.Saved, catalog.Trashed
+		if !s.cfg.Relay {
+			status["projectSMTP"] = s.projectAddresses()
+		}
+	}
+	respond(w, 200, status)
 }

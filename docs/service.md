@@ -64,6 +64,25 @@ Immediately before replacement, the updater checks the running service's mode an
 
 An upgrade briefly restarts the selected service. The idle check is a snapshot. A run starting after the check or an ordinary SMTP connection can still be interrupted. The updater checks the new process's mode and version twice. If the restart fails or the service does not become healthy within 25 seconds, the updater restores the previous executable, restarts it and checks it again. Rollback covers the executable only. If recovery fails, the command reports the error and preserves the previous executable for manual recovery.
 
+## Manage a listener from another device
+
+Management starts **off**. Turn it on to let every reader paired with your relay update this listener, run diagnostics and change how long it keeps mail.
+
+```sh
+./mcatch service enable-management --dry-run
+sudo ./mcatch service enable-management
+./mcatch service status
+sudo ./mcatch service disable-management
+```
+
+The listener itself has no administrator rights. It can only leave a small request in its data directory. A separate root job, `dev.mcatch.listener.manage` on macOS or `mcatch-listener-manage.path` on Linux, reads that request and runs the same signed update as `mcatch service update`. A request cannot name a version, address or file. The job installs only a newer release, signed with the key built into the installed listener.
+
+Before the restart, the job waits for active private runs, as a manual update does. If the new version does not answer, it restores the previous one. Its progress goes into a status file beside the executable.
+
+A shorter time takes effect at once and survives a restart. It can be from 1 hour up to the listener's configured time. The listener refuses if that would delete mail the relay doesn't have yet. When there is enough to gain, it also shrinks its database file. New mail waits while that runs.
+
+Installing or updating the service keeps your choice. Uninstalling removes the job. Management needs a paired listener and is not available on a relay.
+
 ## Files and removal
 
 | Platform | Service | Private data directory |
@@ -75,4 +94,4 @@ An upgrade briefly restarts the selected service. The idle check is a snapshot. 
 
 Linux uses [systemd dynamic users and state directories](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=). The units live in `/etc/systemd/system` and the binaries in `/opt/mcatch`. macOS uses [system launch daemons](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) in `/Library/LaunchDaemons` and binaries in `/Library/PrivilegedHelperTools`. The installer creates a hidden, non-login account and group for each installed mode, `_mcatchlistener` or `_mcatchrelay`. Both platforms use mode `0700` for the data directory and a `0077` file creation mask.
 
-Run `sudo ./mcatch service uninstall` for the listener or add `--mode relay` for the relay. This removes the update schedule, stops the selected service and removes its definition and executable. Mail, keys, pairing state and macOS service accounts remain for a later reinstall. All service commands accept `--dry-run`.
+Run `sudo ./mcatch service uninstall` for the listener or add `--mode relay` for the relay. This removes the update schedule and the management job, stops the selected service and removes its definition and executable. Mail, keys, pairing state and macOS service accounts remain for a later reinstall. All service commands accept `--dry-run`.

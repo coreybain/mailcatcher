@@ -136,7 +136,7 @@ internal class Vault(context: Context) {
 
     fun body(connection: Connection, message: Mail): Mail? = synchronized(lock) {
         if (!active(connection)) return@synchronized null
-        read(bodyFile(message.id))?.let { Mail.parse(it).copy(tags = message.tags) }
+        read(bodyFile(message.id))?.let { Mail.parse(it).copy(tags = message.tags, project = message.project, projectSender = message.projectSender) }
     }
 
     fun options(): JSONObject = synchronized(lock) { read("options") ?: JSONObject() }

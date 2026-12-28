@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	Version    = "0.2.2"
+	Version    = "0.3.0"
 	Repository string
 	PublicKey  string
 )
@@ -92,3 +92,6 @@ func Check(ctx context.Context, assetName string) (*Release, error) {
 	}
 	return verify(data, assetName)
 }
+
+// Size lets a caller show how much of the download has arrived.
+func (r *Release) Size() int64 { return r.asset.Size }

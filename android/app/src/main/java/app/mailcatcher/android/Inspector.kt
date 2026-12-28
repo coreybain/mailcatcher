@@ -267,7 +267,7 @@ import kotlinx.coroutines.withContext
     val largest = samples.maxOf { it.size }.coerceAtLeast(1)
     val times = samples.map { it.smtpMs }.sorted()
     val median = (times[(times.size - 1) / 2] + times[times.size / 2]) / 2
-    Hint("${samples.size.quantity("recent capture")} in ${mail.displayProject} · ${samples.count { it.issues.isNotEmpty() }} with issues · median SMTP $median ms")
+    Hint("${samples.size.quantity("recent capture")} in ${model.projectTitle(mail.displayProject)} · ${samples.count { it.issues.isNotEmpty() }} with issues · median SMTP $median ms")
     Hint("Message sizes, newest first. The longest bar is ${largest.asSize()}.")
     samples.take(20).forEach { sample ->
         val missing = sample.findings.any { it.rule == "mime.no_plain_text" && it in sample.issues }
@@ -336,7 +336,7 @@ import kotlinx.coroutines.withContext
                 FilterChip(selected = !previewB, onClick = { previewB = false }, label = { Text("Preview A") })
                 FilterChip(selected = previewB, onClick = { previewB = true }, label = { Text("Preview B") })
             }
-            MailPreview(if (previewB) pair.second else pair.first, false, Modifier.fillMaxWidth().height(390.dp))
+            MailPreview(model, if (previewB) pair.second else pair.first, false, Modifier.fillMaxWidth().height(390.dp))
         }
     }
 }
