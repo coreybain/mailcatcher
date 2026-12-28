@@ -1,6 +1,6 @@
 # New mail notifications
 
-Turn on **New mail** under **Settings → Notifications** on the Mac or **Devices** on a phone. Allow notifications when prompted. Each device starts with alerts off. You can watch a test run without enabling an alert for every email.
+On Mac, turn on **Settings → General → Notify me about new mail**. On a phone, turn on **Devices → New mail**. Allow notifications when prompted. Each device starts with alerts off. You can watch a test run without enabling an alert for every email.
 
 Click or tap a notification to open the email that triggered it, even when another project is selected or a newer email has arrived. Mailcatcher looks up the capture by ID using the original pairing. It never follows links in the email on its own. Expired captures and revoked connections can't open a different email.
 

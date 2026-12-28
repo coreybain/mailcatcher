@@ -29,11 +29,19 @@ internal class RequestFailure(val code: Int) : IOException(when (code) {
 })
 
 internal data class Approval(val id: String, val name: String, val role: String, val code: String)
-internal class Pairing(val id: String, val secret: String, val code: String)
+internal class Pairing(val id: String, val secret: String, val code: String, val signIn: String? = null)
+
+internal fun webbuildrURL(raw: String, id: String, code: String): String {
+    val url = raw.webUrl()
+    require(url != null && url.isHttps && url.encodedPath == "/signin/" && url.fragment == null &&
+        url.encodedQuery == "request=$id" && id.matches(Regex("[a-zA-Z0-9_-]{22}")) &&
+        code.matches(Regex("[0-9]{6}"))) { "Check the Webbuildr sign-in address on your relay." }
+    return url.toString()
+}
 internal class Snapshot(val messages: JSONArray, val status: JSONObject, val time: Long) {
     val fleet = Fleet.parse(status)
     fun retained(now: Long = System.currentTimeMillis()) = messages.toMails()
-        .filter { it.captured.toEpochMilli() > now - fleet.retentionSeconds * 1000 }
+        .filter { fleet.keeps(it, now) }
 }
 
 // No cookies, redirects or HTTP disk cache. The relay token goes only to the configured origin.
@@ -97,10 +105,34 @@ internal class Relay(private val connection: Connection) {
         })
     }
 
-    suspend fun inbox(): Snapshot {
-        val status = request("status")
+    suspend fun inbox(previous: JSONObject? = null): Snapshot {
+        val query = mutableMapOf("projects" to "1")
+        val revision = previous?.optString("projectRevision").orEmpty()
+        if (revision.isNotEmpty() && previous?.has("projects") == true && previous.has("projectSettings")) {
+            query["projectRevision"] = revision
+        }
+        val status = request("status", query = query)
+        if (previous != null && revision.isNotEmpty() && status.optString("projectRevision") == revision && !status.has("projects")) {
+            status.put("projects", previous.getJSONObject("projects"))
+            status.put("projectSettings", previous.getJSONObject("projectSettings"))
+        }
         val rows = request("messages", query = mapOf("limit" to "100")).optJSONArray("messages") ?: JSONArray()
         return Snapshot(rows, status, System.currentTimeMillis())
+    }
+
+    // The body omits shared settings on purpose. Their absence tells the relay to leave them alone.
+    suspend fun editProject(name: String, senders: List<String>, previous: List<String>?, remove: Boolean): Map<String, List<String>> {
+        val body = JSONObject().put("name", name).put("senders", JSONArray(senders)).put("remove", remove)
+        if (previous != null) body.put("previous", JSONArray(previous))
+        try {
+            return checkNotNull(request("projects", method = "PUT", body = body).projectRules())
+        } catch (e: RequestFailure) {
+            when (e.code) {
+                409 -> throw IllegalArgumentException("Project settings changed. Refresh the inbox and reopen the project.")
+                400 -> throw IllegalArgumentException("Check the project name and sender addresses. Each address can belong to one project.")
+                else -> throw e
+            }
+        }
     }
 
     suspend fun experiment(anchor: Mail): List<Mail> {
@@ -137,6 +169,10 @@ internal class Relay(private val connection: Connection) {
     }
 
     suspend fun detail(id: String) = request("messages", id)
+    suspend fun previewImages(id: String, hosts: List<String>) = request(
+        "messages", id, "images", body = JSONObject().put("hosts", JSONArray(hosts))
+    )
+
     suspend fun target(id: String, retentionSeconds: Long): Pair<JSONObject, Mail> {
         require(id.validCaptureId()) { "Missing or invalid message ID." }
         val row = detail(id)
@@ -147,9 +183,14 @@ internal class Relay(private val connection: Connection) {
         "messages", id, method = "PATCH", body = JSONObject().put("tags", JSONArray(tags))
     )
 
-    suspend fun requestPair(name: String): Pairing {
-        val row = request("pair", bearer = "", body = JSONObject().put("name", name).put("role", "reader"))
-        return Pairing(row.getString("id"), row.getString("secret"), row.getString("code"))
+    suspend fun requestPair(name: String, webbuildr: Boolean = false): Pairing {
+        val body = JSONObject().put("name", name).put("role", "reader")
+        if (webbuildr) body.put("webbuildr", true)
+        val row = request("pair", bearer = "", body = body)
+        val id = row.getString("id")
+        val code = row.getString("code")
+        val login = if (webbuildr) webbuildrURL(row.str("signIn"), id, code) else null
+        return Pairing(id, row.getString("secret"), code, login)
     }
 
     suspend fun poll(pair: Pairing): String? {

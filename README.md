@@ -14,7 +14,27 @@ On an Apple silicon Mac with macOS 14 or later, unzip the Mac download, move `Ma
 
 For a headless Mac or Linux workstation, download the matching `mcatch-<os>-<architecture>` file. Rename it to `mcatch`, run `chmod +x mcatch`, then start `./mcatch serve` or [install the boot service](docs/service.md).
 
-Set your development server's SMTP host to `127.0.0.1` and port to `1025`. Leave authentication and TLS off. Ordinary captures use the project in `X-Mailcatcher-Project` or appear in **Unsorted**. The Mac app stops its bundled listener when you quit. A system listener can run independently of the app.
+Set your development server's SMTP host to `127.0.0.1` and port to `1025`. Leave authentication and TLS off. Mail without a project or matching sender appears in **Unsorted**. The Mac app stops its bundled listener when you quit. A system listener can run independently of the app.
+
+In Preview, choose **Load images** to approve a remote image host for this message or select **Always Allow** to remember it on this device. Loading an image can tell the host when you opened the message. [How image previews work](docs/inspection.md#image-previews)
+
+## Sort mail into projects
+
+On Mac, click **+** beside **Projects** in the sidebar. Click **Projects** or **Workstations** to collapse or expand that section. On your phone, choose **New project** beside the project filter. Enter a name, add sender addresses or pick from recent unsorted senders, then save. You can also open an unsorted email and choose **More → Assign sender** to use its address.
+
+Drag an email onto a saved project, or Control-click the email and choose **Assign to Project**. Use Command-click or Shift-click to select more than one email. Option-drag a single email to assign it immediately.
+
+A normal drop opens a preview. Choose the selection, an exact sender, a domain or the provider and its subdomains. Click **Review** to check matching mail across the inbox, including mail outside your current filters. Turn on **Automatically assign future matches** to save a rule. For shared hosts such as Gmail and Outlook, stick to exact addresses. If another project owns an overlapping rule, you can move existing mail without changing that rule.
+
+**Undo** reverses the last assignment and any rule it created, provided nobody has changed the project catalogue since. On a paired Mac, wait for local mail to upload before assigning it. Other readers see the changes when they refresh.
+
+On Mac, hover over a project and click **•••**, or Control-click the row. Choose **Project Settings → Rules** to add senders, domains, recipients, subject keywords and automatic tags. The preview shows which loaded messages would move. **Settings → Projects** also suggests domains that appear more than once in Unsorted.
+
+Manual assignments take priority over automatic rules. Mailcatcher checks sender addresses first, then exact domains, providers, recipients and subject keywords. Each address can belong to one project. Changes apply to existing and future mail. Mailcatcher matches the full From address without regard to case and uses the SMTP sender if From is missing. Private runs and the `X-Mailcatcher-Project` header take priority.
+
+To change a project’s icon, colour or logo, open **Project Settings → Appearance**. The [Mac guide](apple/README.md#project-settings) covers alerts, testing, saved examples, cleanup and recovery.
+
+The relay shares its projects with all paired readers. A standalone listener keeps its own projects. Update the relay or standalone listener along with the app to enable project editing.
 
 ## Try the booking example
 
@@ -35,6 +55,8 @@ open build/apple/Build/Products/Release/Mailcatcher.app
 
 ## Use it across your fleet
 
+With [Webbuildr sign-in](docs/webbuildr-link.md), choose **Continue with Webbuildr** and approve the device code. Private builds know the fleet address. Open **Fleet map** on Mac or **Devices** on a phone to check sync status, inspect a workstation or link a new service.
+
 | Where | What to run |
 | --- | --- |
 | MacBook | Open the [native Mac app](apple/README.md). It merges local and synced mail by capture ID. |
@@ -46,7 +68,7 @@ open build/apple/Build/Products/Release/Mailcatcher.app
 
 The relay can read synced messages. Use a host you control and HTTPS for remote access. Each workstation keeps catching mail when the relay is offline. A phone can open an email after the workstation sleeps if the upload completed first. The [fleet guide](docs/fleet.md) covers pairing, revocation, retention, and localhost preview links.
 
-For a private alert on each new capture, enable **New mail** in Settings on Mac or Devices on your phone. Tap the alert to open the exact email. One [Webbuildr connection](docs/notifications.md) on the relay handles live alerts on Mac and push delivery to iPhone and Android. Android builds without the [optional receiver](android/README.md#optional-android-push-receiver) use live updates while open and periodic background checks.
+For a private alert on each new capture, turn on **Settings → General → Notify me about new mail** on Mac or **Devices → New mail** on your phone. Tap the alert to open the exact email. One [Webbuildr connection](docs/notifications.md) on the relay handles live alerts on Mac and push delivery to iPhone and Android. Android builds without the [optional receiver](android/README.md#optional-android-push-receiver) use live updates while open and periodic background checks.
 
 ## Updates
 

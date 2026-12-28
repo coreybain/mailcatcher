@@ -4,14 +4,16 @@ import UserNotifications
 @main
 struct MailcatcherApp: App {
     @State private var mailbox: Mailbox
-    @State private var settings = false
     @State private var focusSearch = false
     @Environment(\.scenePhase) private var phase
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppLifecycle.self) private var application
     @Environment(\.openWindow) private var openWindow
-    @State private var settingsPage: SettingsPage = .devices
+    @Environment(\.openSettings) private var openSettings
+    @State private var settingsPage: SettingsPage = .general
+    @State private var model = MacModel()
     #else
+    @State private var settings = false
     @UIApplicationDelegateAdaptor(AppLifecycle.self) private var application
     #endif
 
@@ -29,19 +31,23 @@ struct MailcatcherApp: App {
         Window("Mailcatcher", id: "main") {
             root.frame(minWidth: 880, minHeight: 540)
                 .environment(application.updates)
+                #if DEBUG
+                .task { await MacScenes.run(model, mailbox) }
+                #endif
         }
         // The Scene remains alive when its content view closes. Resolve
         // openWindow here instead of retaining an action from a destroyed view.
         .onChange(of: mailbox.alerts.eventID) {
             revealInbox()
         }
+        .watchFleet(mailbox, model, reveal: revealInbox)
         .onChange(of: application.updates.installFailed) {
             if application.updates.installFailed { showSettings(.updates) }
         }
         .defaultSize(width: 1160, height: 780)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .commands {
-            SidebarCommands()
+            MacCommands(model: model, mailbox: mailbox)
             CommandGroup(after: .appInfo) {
                 Button("What’s New in Mailcatcher…") { showSettings(.updates) }
                     .disabled(application.updates.installed == nil)
@@ -51,17 +57,19 @@ struct MailcatcherApp: App {
                 }
                 .disabled(!application.updates.configured || application.updates.phase == .installing)
             }
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { showSettings(.devices) }
-                    .keyboardShortcut(",", modifiers: .command)
-            }
-            CommandMenu("Inbox") {
-                Button("Refresh") { Task { await mailbox.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                Button("Find Messages") { focusSearch = true }
-                    .keyboardShortcut("f", modifiers: .command)
-            }
         }
+        Settings {
+            DeviceSettings(page: $settingsPage)
+                .environment(mailbox)
+                .environment(application.updates)
+                .macModel(model)
+        }
+        MenuBarExtra {
+            MacMenuBarInbox(open: revealInbox).environment(mailbox).macModel(model)
+        } label: {
+            MacMenuBarIcon().environment(mailbox).macModel(model)
+        }
+        .menuBarExtraStyle(.window)
         #else
         WindowGroup { root }
         #endif
@@ -76,26 +84,29 @@ struct MailcatcherApp: App {
     }
 
     private func showSettings(_ page: SettingsPage) {
-        revealInbox()
         settingsPage = page
-        settings = true
+        openSettings()
     }
     #endif
 
+    private var inbox: some View {
+        #if os(macOS)
+        MacWindow(showSettings: showSettings).macModel(model)
+        #else
+        InboxView(showSettings: { _ in settings = true }, focusSearch: $focusSearch)
+            .sheet(isPresented: $settings) { DeviceSettings() }
+        #endif
+    }
+
     private var root: some View {
-        InboxView(settings: $settings, focusSearch: $focusSearch)
+        inbox
             // Rebuild only on a user tap. This also closes nested inspector,
             // tag, and attachment sheets when a different alert is opened.
             .id(mailbox.alerts.eventID)
-            #if os(macOS)
-            .sheet(isPresented: $settings, onDismiss: { settingsPage = .devices }) {
-                DeviceSettings(page: $settingsPage)
-            }
-            #else
-            .sheet(isPresented: $settings) { DeviceSettings() }
-            #endif
             .onChange(of: mailbox.alerts.eventID) {
+                #if os(iOS)
                 settings = false
+                #endif
                 focusSearch = false
             }
             .environment(mailbox)
@@ -165,6 +176,9 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
                                             didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let request = response.notification.request
+        #if os(macOS)
+        if let tap = StationTap(userInfo: request.content.userInfo) { await FleetWatch.shared.open(tap); return }
+        #endif
         guard let target = AlertTarget(userInfo: request.content.userInfo, isPush: request.trigger is UNPushNotificationTrigger) else { return }
         await MainActor.run { mailbox?.alerts.open(target) }
     }
@@ -173,6 +187,9 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let request = notification.request
         let push = request.trigger is UNPushNotificationTrigger
+        #if os(macOS)
+        if StationTap(userInfo: request.content.userInfo) != nil { return [.banner, .sound] }
+        #endif
         guard let target = AlertTarget(userInfo: request.content.userInfo, isPush: push) else { return [] }
         let show = await present(target, isPush: push)
         return show ? [.banner, .sound] : []

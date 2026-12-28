@@ -1,6 +1,8 @@
 import SwiftUI
+import ImageIO
 
 struct MessageRow: View {
+    @Environment(Mailbox.self) private var mailbox
     let message: Message
     #if os(macOS)
     var body: some View {
@@ -12,7 +14,13 @@ struct MessageRow: View {
                 .help(message.title)
             HStack(spacing: 5) {
                 HStack(spacing: 4) {
-                    Text(message.project)
+                    if mailbox.savedIDs.contains(message.id) {
+                        Image(systemName: "bookmark.fill").foregroundStyle(Color.accentColor).accessibilityLabel("Saved example")
+                    }
+                    Text(mailbox.projectTitle(message.project))
+                    if let label = message.environmentLabel(mailbox.projectOptions?[message.project]) {
+                        Text(label).foregroundStyle(mailbox.projectOptions?[message.project]?.tint ?? .secondary)
+                    }
                     Text("·").accessibilityHidden(true)
                     Text(message.compactOrigin)
                 }
@@ -32,10 +40,13 @@ struct MessageRow: View {
     private let detailFont = Font.subheadline
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ProjectIcon(name: message.project).font(.title3).frame(width: 26)
+            ProjectIcon(name: message.project, options: mailbox.projectOptions?[message.project]).font(.title3).frame(width: 26)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(message.project).font(titleFont).lineLimit(1)
+                    if mailbox.savedIDs.contains(message.id) {
+                        Image(systemName: "bookmark.fill").foregroundStyle(Color.accentColor).accessibilityLabel("Saved example")
+                    }
+                    Text(mailbox.projectTitle(message.project)).font(titleFont).lineLimit(1)
                     Spacer(minLength: 2)
                     Text(message.capturedAt, format: .dateTime.hour().minute())
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -52,6 +63,8 @@ struct MessageRow: View {
 
 struct ProjectIcon: View {
     let name: String
+    var options: ProjectOptions? = nil
+    var size: CGFloat = 18
     private var icon: (String, Color) {
         let palette: [(String, Color)] = [
             ("mountain.2.fill", .teal), ("globe.americas.fill", .blue), ("square.3.layers.3d", .orange),
@@ -62,7 +75,36 @@ struct ProjectIcon: View {
         return palette[index]
     }
     var body: some View {
-        Image(systemName: icon.0).foregroundStyle(icon.1).accessibilityHidden(true)
+        if let bytes = options?.logo, let logo = Self.thumbnail(bytes) {
+            Image(decorative: logo, scale: 1)
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .clipShape(.rect(cornerRadius: size * 0.22))
+        } else {
+            let symbol = options?.icon ?? ""
+            Image(systemName: symbol.isEmpty ? icon.0 : symbol)
+                .foregroundStyle(options?.tint ?? icon.1).accessibilityHidden(true)
+        }
+    }
+
+    private static func thumbnail(_ data: Data) -> CGImage? {
+        guard data.count <= 65536, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg"].contains(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width <= 4096,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height <= 4096 else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ] as CFDictionary)
+    }
+}
+
+extension ProjectOptions {
+    var tint: Color? {
+        guard color.count == 7, color.hasPrefix("#"), let rgb = UInt32(color.dropFirst(), radix: 16) else { return nil }
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
     }
 }
 
@@ -75,6 +117,8 @@ struct AvailabilityDot: View {
 }
 
 func stationGlyph(_ name: String) -> String {
+    if name.localizedCaseInsensitiveContains("studio") { return "macstudio" }
+    if name.localizedCaseInsensitiveContains("ubuntu") { return "server.rack" }
     if name.localizedCaseInsensitiveContains("mini") { return "macmini" }
     if name.localizedCaseInsensitiveContains("linux") { return "server.rack" }
     return "laptopcomputer"

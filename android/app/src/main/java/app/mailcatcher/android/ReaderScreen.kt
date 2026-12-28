@@ -52,11 +52,21 @@ internal fun Context.copyMail(value: String) {
     var plain by rememberSaveable { mutableStateOf(false) }
     val reader = model.reader
     val mail = reader?.mail
+    var editing by remember { mutableStateOf(false) }
+    if (editing && mail != null) {
+        val unsorted = mail.displayProject == "Unsorted"
+        ProjectEditor(model, if (unsorted) "" else mail.project, mail.projectSender.takeIf { unsorted }) { editing = false }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 520.dp
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = {
-                Text(mail?.displayProject ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val project = mail?.displayProject
+                    val settings = project?.let(model::projectSettings)
+                    if (project != null && settings?.hasAppearance == true) ProjectBadge(project, settings, model.logos[project], 24.dp)
+                    Text(project?.let(model::projectTitle) ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }, navigationIcon = { BackButton(model::closeMail) }, actions = {
                 if (mail != null) {
                     IconButton(onClick = { inspect = 0 }) { Icon(Icons.Outlined.Info, "Inspect email") }
@@ -66,6 +76,10 @@ internal fun Context.copyMail(value: String) {
                             if (mail.text.isNotBlank() && reader.page.isNotBlank()) {
                                 DropdownMenuItem(text = { Text(if (plain) "Show HTML" else "Show plain text") },
                                     onClick = { plain = !plain; overflow = false })
+                            }
+                            if (mail.projectSender.isNotBlank()) {
+                                DropdownMenuItem(text = { Text(if (mail.displayProject == "Unsorted") "Assign sender" else "Edit senders") },
+                                    onClick = { editing = true; overflow = false })
                             }
                             listOf("Tags" to 1, "Details and files" to 2, "Analytics" to 3, "Message source" to 4).forEach { (name, tab) ->
                                 DropdownMenuItem(text = { Text(name) }, onClick = { inspect = tab; overflow = false })
@@ -114,7 +128,7 @@ internal fun Context.copyMail(value: String) {
                 }
                 HorizontalDivider()
             }
-            MailPreview(reader, plain, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 12.dp))
+            MailPreview(model, reader, plain, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 12.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = if (compact) 0.dp else 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 val recipient = mail.recipients.firstOrNull() ?: mail.to.takeIf { it.isNotBlank() }
@@ -147,7 +161,7 @@ internal fun Context.copyMail(value: String) {
     }
 }
 
-@Composable internal fun MailPreview(reader: Reader, plain: Boolean, modifier: Modifier) {
+@Composable internal fun MailPreview(model: InboxModel, reader: Reader, plain: Boolean, modifier: Modifier) {
     val rounded = modifier.clip(RoundedCornerShape(6.dp))
     if (reader.page.isBlank() || plain) {
         SelectionContainer(rounded.background(colors.surfaceContainerLow)) {
@@ -157,7 +171,17 @@ internal fun Context.copyMail(value: String) {
         return
     }
     key(reader.mail.id) {
-        AndroidView(modifier = rounded.background(Color.White), factory = { context ->
+        if (reader.mail.imageHosts.isEmpty()) {
+            StaticPage(reader.page, rounded)
+        } else {
+            ImageOptions(model, reader, rounded)
+        }
+    }
+}
+
+@Composable internal fun StaticPage(page: String, modifier: Modifier) {
+    key(page) {
+        AndroidView(modifier = modifier.background(Color.White), factory = { context ->
             WebView(context).apply {
                 settings.apply {
                     javaScriptEnabled = false
@@ -180,7 +204,7 @@ internal fun Context.copyMail(value: String) {
                         return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                     }
                 }
-                loadDataWithBaseURL(null, reader.page, "text/html", "UTF-8", null)
+                loadDataWithBaseURL(null, page, "text/html", "UTF-8", null)
             }
         }, onRelease = { it.stopLoading(); it.destroy() })
     }

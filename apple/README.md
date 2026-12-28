@@ -41,9 +41,33 @@ make testflight DEVELOPMENT_TEAM=TEAM_ID
 
 The [export settings](TestFlight.plist) use the archive’s team, let Xcode manage build numbers and include debug symbols. After Apple processes the build, add the tester to an [internal group](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/). On the iPhone, accept the invitation in TestFlight, install Mailcatcher and choose **Connect to Relay**. Use the [fleet setup guide](../docs/fleet.md) to pair the phone.
 
+## Mac settings
+
+Press **⌘,** or click the gear in the inbox. **General** controls notifications and lists the sites you trust to load images. In **Projects**, click **+** to create a project. You can also open archived projects and restore mail from Trash here. **Devices** opens the fleet map. **This Mac** shows the local capture status, SMTP address and upload controls. **Updates** shows your installed version and lets you check for a new one.
+
+## Project settings
+
+Hover over a project in the sidebar and click **•••**, or Control-click its name. Use **Edit Senders** to jump straight to the rules. **Project Settings** opens five tabs. Press **⌘1** through **⌘5** to switch between them.
+
+| Tab | What you can change |
+| --- | --- |
+| Appearance | Set the display name, symbol and colour, or drop in a PNG or JPEG. The original project name still works in mail headers. Choose what the sidebar counts and whether to flag issues. |
+| Rules | Add senders, exact domains, recipients, subject keywords and tags. Check the preview before saving. Test runs and explicit project headers take priority. |
+| Notifications | Pick which mail triggers an alert, set a sound, group alerts by test run or set quiet hours. Enable notifications in General first. |
+| Testing | Pick a workstation, identify the environment and flag unexpected senders or link destinations. To route mail from one app, enable a separate SMTP port, save and point that app to the address shown here. |
+| Storage | Shorten the time before mail moves to Trash, archive a project or delete its settings and rules. Both archiving and deleting keep its messages. Find archived projects in **Settings → Projects**. |
+
+If you watch a test run, its one-time warning takes priority over project notification filters.
+
+A relay shares appearance, rules, checks, archiving, retention and saved examples with its readers. The sidebar count, pin, read status, alerts, default filters and extra SMTP ports belong to this Mac. Each port accepts connections only from this machine.
+
+To compare an email with a previous version, choose **More → Save as Example** on the first one. Open another email in that project and choose **More → Compare with Saved Example**.
+
+**Clear Messages** covers the whole project, even with a filter on. When connected to a relay, clearing and exporting skip mail that exists only on this Mac. Upload it first to include it or save it as an example. It skips saved examples and messages that arrive after the preview. Choose **Undo** or **Settings → Projects → Trash** to bring mail back. A restored message skips automatic project cleanup. The host still expires every message, including saved examples. Choose **Export Messages** before then to keep a copy with attachments.
+
 ## Choose a listener
 
-The Mac app starts its bundled listener on launch and stops that process when you quit. Point your development server at SMTP host `127.0.0.1` and port `1025`, with TLS and authentication off. The private API listens on loopback port `1080`. The listener stores its encrypted inbox and owner credential in `~/Library/Application Support/Mailcatcher/Listener`. Set `MAILCATCHER_DATA_DIR` to a fresh absolute directory for an isolated test run.
+The Mac app starts its bundled listener on launch, restarts it if it exits unexpectedly and stops it when you quit. Closing the inbox window leaves the listener running. Point your development server at SMTP host `127.0.0.1` and port `1025`, with TLS and authentication off. The private API listens on loopback port `1080`. The listener stores its encrypted inbox and owner credential in `~/Library/Application Support/Mailcatcher/Listener`. Set `MAILCATCHER_DATA_DIR` to a fresh absolute directory for an isolated test run.
 
 If a boot service already occupies those ports, open **Settings → This Mac → Pair with System Listener**. Compare the six digits, then approve the reader within two minutes. For the default service directory, replace CODE with the number on screen.
 
@@ -55,7 +79,7 @@ The desktop app saves the local reader key separately from the fleet key in Keyc
 
 ## Connect the fleet
 
-Open **Devices** on iPhone or **Settings** on Mac. Enter the relay’s HTTPS origin, choose **Approval** and tap **Request Pairing**. For the first reader, run the following command on the relay host within two minutes. Replace CODE with the six digits shown in the app. If the relay uses a custom data directory, add `--data-dir DIR`.
+Open **Devices** on iPhone or **Settings → Devices** on Mac. Choose **Other connection options**, enter the relay’s HTTPS address, choose **Device approval** and select **Request Pairing**. For the first reader, run the following command on the relay host within two minutes. Replace CODE with the six digits shown in the app. If the relay uses a custom data directory, add `--data-dir DIR`.
 
 ```sh
 mcatch approve --code CODE
@@ -63,7 +87,9 @@ mcatch approve --code CODE
 
 The relay’s owner token stays on the host. For subsequent readers, check the device name, role and code on an approved reader before approving the request. A relay reader can read the fleet’s recent mail and approve other devices.
 
-For the bundled Mac listener, choose **Pair This Mac for Uploads** and approve the uploader. **Stop Uploading** disconnects this listener while keeping local capture available. **Disconnect Reader** removes this app’s relay connection independently. The relay retains already uploaded messages until expiry.
+For the bundled listener, open **Settings → Devices** and turn on **Upload from this Mac**. On first use, compare the code and approve the uploader. The fleet map and list show this Mac once, with both roles. The sidebar uses the fleet name for the local workstation.
+
+Turning the switch off pauses uploads and keeps the pairing across restarts. Local capture and reading continue. Turning it back on uploads queued mail that has not expired. Choose **This Mac → Unpair Uploader** to remove the upload grant and clear the queue. **Devices → Relay details → Disconnect Reader** removes this app’s relay connection independently. The relay retains previously uploaded messages until expiry.
 
 The inbox displays up to 500 recent captures per service and merges copies by ID. Devices shows the last contact, last successful sync, queue and expired uploads. A workstation can go offline before syncing a message. The inbox and analytics flag incomplete history. Opened messages use a bounded in-memory cache. The encrypted history on the relay remains available when a workstation sleeps.
 
@@ -71,7 +97,7 @@ The inspector shows local delivery checks, MIME parts, headers, envelope data an
 
 ## New mail notifications
 
-Open **Settings** on Mac or **Devices** on iPhone, turn on **New mail** and allow notifications. Tap an alert to open the exact message, even if another project is selected or the message is older than the latest 500. An expired capture or disconnected reader shows a message unavailable screen.
+On Mac, open **Settings → General** and turn on **Notify me about new mail**. On iPhone, turn on **Devices → New mail**. Allow notifications when prompted. Tap an alert to open the exact message, even if another project is selected or the message is older than the latest 500. An expired capture or disconnected reader shows a message unavailable screen.
 
 The first successful sync on each connection sets a baseline. Subsequent checks ignore edits, duplicate uploads and old history. The apps use your existing relay pairing. Configure [Webbuildr on the relay](../docs/notifications.md) for live updates on Mac and background delivery to iPhone. The Webbuildr integration key stays on the relay.
 

@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 
 	"mailcatcher/internal/model"
@@ -27,16 +28,54 @@ const (
 )
 
 type parser struct {
-	msg        *model.Message
-	htmlBody   string
-	parts      int
-	decoded    int
-	incomplete bool
+	msg         *model.Message
+	htmlBody    string
+	imageLoader func(host, address string) []byte
+	parts       int
+	decoded     int
+	incomplete  bool
+
+	// What the sanitizer saw, kept to read the design afterwards.
+	marked strings.Builder
+	marks  []mark
+	sheet  strings.Builder
+	// Set when the preview should keep the email's own style blocks.
+	dressed bool
+	named   map[string]bool
+	body    []html.Attribute
+	page    mark
+	place   int   // mark of the element being sanitized, counting from 1
+	placed  []int // place of each finding
+	doc     *Document
+	opened  bool
 }
 
 // Parse retains the message even if a part is unreadable. Only the caller can
 // assign the message's workstation, run and ID.
 func Parse(raw []byte, from string, recipients []string) *model.Message {
+	return parse(raw, from, recipients, nil)
+}
+
+// Preview reparses the original MIME so older captures can display images too.
+// A nil loader keeps preview generation entirely offline.
+func Preview(m *model.Message, loader func(host, address string) []byte) *model.Message {
+	raw := m.SourceBytes
+	if len(raw) == 0 {
+		raw = []byte(m.Source)
+	}
+	return parse(raw, m.MailFrom, m.RcptTo, loader)
+}
+
+func parse(raw []byte, from string, recipients []string, loader func(string, string) []byte) *model.Message {
+	p := read(raw, from, recipients, loader, loader != nil)
+	// A preview with pictures is only for display.
+	if loader == nil {
+		p.analyze()
+	}
+	return p.msg
+}
+
+func read(raw []byte, from string, recipients []string, loader func(string, string) []byte, dressed bool) *parser {
 	m := &model.Message{
 		MailFrom: from,
 		RcptTo:   append([]string(nil), recipients...),
@@ -48,7 +87,7 @@ func Parse(raw []byte, from string, recipients []string) *model.Message {
 	if !utf8.Valid(raw) {
 		m.SourceBytes = bytes.Clone(raw)
 	}
-	p := parser{msg: m}
+	p := &parser{msg: m, imageLoader: loader, dressed: dressed}
 	header, _, ok := strings.Cut(m.Source, "\r\n\r\n")
 	if !ok {
 		header, _, _ = strings.Cut(m.Source, "\n\n")
@@ -63,7 +102,43 @@ func Parse(raw []byte, from string, recipients []string) *model.Message {
 		p.readPart(h, message.Body, "Body", 0)
 	}
 	p.inspect()
-	return m
+	return p
+}
+
+// document parses the sanitized HTML once. It is nil for an email with no HTML
+// or with markup too tangled to read in time.
+func (p *parser) document() *Document {
+	if !p.opened && p.marked.Len() > 0 {
+		p.doc = readDocument(p.marked.String(), p.marks, p.page, p.body, readSheet(p.sheet.String()))
+		if p.doc != nil {
+			p.doc.Sheet = strings.Join(strings.Fields(p.sheet.String()), " ")
+		}
+	}
+	p.opened = true
+	return p.doc
+}
+
+// analyze adds everything that depends on the design rather than the format.
+func (p *parser) analyze() {
+	doc := p.document()
+	if doc != nil {
+		p.locate(doc)
+		p.inspectAccess(doc)
+	} else if p.htmlBody != "" {
+		p.report(model.Finding{
+			Rule: "a11y.contrast", Severity: "unchecked", Location: "HTML", Message: "Not checked: the HTML is too large or too deeply nested",
+			Fix: "Remove unclosed or repeated wrappers so the design can be read.", Detail: map[string]string{"reason": "markup"},
+		})
+	}
+	m := p.msg
+	if id := contentID(textproto.MIMEHeader(m.Headers).Get("Message-ID")); len(id) <= 998 {
+		m.MessageID = id
+	}
+	m.Action = findAction(m, doc)
+	p.inspectPrivacy(doc)
+	m.Preheader = preheader(m, doc)
+	m.Layout = p.layout(doc)
+	m.Digest = p.digest(doc)
 }
 
 var words = &mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
@@ -84,6 +159,7 @@ func (p *parser) readHeaders(h textproto.MIMEHeader) {
 	m.ReplyTo = decodeHeader(h.Get("Reply-To"))
 	m.Subject = decodeHeader(h.Get("Subject"))
 	m.Project = strings.TrimSpace(h.Get("X-Mailcatcher-Project"))
+	m.ProjectHeader = m.Project != ""
 	m.Experiment = strings.TrimSpace(h.Get("X-Mailcatcher-Experiment"))
 	m.Template = strings.TrimSpace(h.Get("X-Mailcatcher-Template"))
 	var tags []string

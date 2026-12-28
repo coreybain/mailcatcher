@@ -111,6 +111,23 @@ class MailTest {
         assertEquals(listOf(warned.runKey), samples.alertRuns(prefs.put("errorsOnly", false)))
     }
 
+    @Test fun imageRequestUsesOnlyChosenHosts() {
+        val mail = Mail.parse(sample("a").put("imageHosts", JSONArray(listOf("cdn.example.test", "other.example.test"))))
+        assertEquals(listOf("cdn.example.test", "other.example.test"), mail.imageHosts)
+        assertTrue(a.imageHosts.isEmpty())
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"html":"<img>","failed":0}"""))
+        server.start()
+        try {
+            val relay = Relay(Connection("http://127.0.0.1:${server.port}", "test"))
+            runBlocking { relay.previewImages(mail.id, mail.imageHosts.take(1)) }
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/v1/messages/a/images", request.path)
+            assertEquals("""{"hosts":["cdn.example.test"]}""", request.body.readUtf8())
+        } finally { server.shutdown() }
+    }
+
     @Test fun renderedFragmentDisablesActiveResources() {
         val page = safeHtml("""<script>alert(1)</script><form><input/></form><a href="https://example.test">View</a>
             <img src="data:image/jpeg;base64,YWJj" onload="alert(2)"><img src="https://example.test/x">
@@ -121,6 +138,17 @@ class MailTest {
         assertEquals("data:image/jpeg;base64,YWJj", doc.select("[src]").single().attr("src"))
         assertEquals("View", doc.text())
         assertTrue(page.contains("default-src 'none'"))
+    }
+
+    @Test fun thePreviewKeepsTheEmailsOwnPhoneRules() {
+        val styles = Styles.parse(JSONObject("""{"css":"@media (max-width:600px){.col{display:block!important;}}","dark":".col{color:white}","body":{"class":"page","onload":"x()"}}"""))
+        val doc = Jsoup.parse(safeHtml("""<div class="col" id="a">One</div>""", styles))
+        assertTrue(doc.select("style").any { "max-width:600px" in it.data() })
+        assertFalse(doc.html().contains("color:white"))
+        assertEquals("One", doc.select("body.page > #a.col").text())
+        assertFalse(doc.body().hasAttr("onload"))
+        assertEquals("", Styles.parse(JSONObject("""{"css":".a{}</style><script>"}""")).css)
+        assertEquals(Styles(), Styles.parse(null))
     }
 
     @Test fun expiredUploadsMakeHistoryPartialEvenWithoutPendingMail() {
@@ -158,6 +186,34 @@ class MailTest {
         assertTrue(short.retained(stamp + 90_000).isEmpty())
     }
 
+    @Test fun projectRulesPreserveEmptyProjectsAndPreviousSenders() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"projects":{"Bookings":[]}}"""))
+        server.enqueue(MockResponse().setBody("""{"messages":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"projects":{"Bookings":["studio@example.test"]}}"""))
+        server.start()
+        try {
+            val relay = Relay(Connection("http://127.0.0.1:${server.port}", "reader"))
+            runBlocking {
+                val rules = relay.inbox().fleet.projects
+                assertEquals(emptyList<String>(), rules?.get("Bookings"))
+                val sender = "studio@example.test"
+                val updated = relay.editProject("Bookings", listOf(sender), rules?.get("Bookings"), false)
+                assertEquals(listOf(sender), updated["Bookings"])
+                assertEquals(sender, Mail.parse(sample("a").put("projectSender", sender)).projectSender)
+            }
+            server.takeRequest()
+            server.takeRequest()
+            val request = server.takeRequest()
+            assertEquals("PUT", request.method)
+            assertEquals("/v1/projects", request.path)
+            assertEquals("Bearer reader", request.getHeader("Authorization"))
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(0, body.getJSONArray("previous").length())
+            assertEquals("studio@example.test", body.getJSONArray("senders").getString(0))
+        } finally { server.shutdown() }
+    }
+
     @Test fun relayAuthenticatesRequestsAndNeverFollowsRedirects() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"mode":"relay","workstations":null}"""))
@@ -177,7 +233,7 @@ class MailTest {
             }
             val requests = List(server.requestCount) { server.takeRequest() }
             assertEquals("""{"tags":["new"]}""", requests[4].body.readUtf8())
-            assertEquals(listOf("GET /v1/status Bearer test", "GET /v1/messages?limit=100 Bearer test",
+            assertEquals(listOf("GET /v1/status?projects=1 Bearer test", "GET /v1/messages?limit=100 Bearer test",
                 "POST /v1/pair null", "GET /v1/pair/id Bearer poll", "PATCH /v1/messages/a Bearer test",
                 "GET /v1/messages/redirect Bearer test"), requests.map { "${it.method} ${it.path} ${it.getHeader("Authorization")}" })
         } finally { server.shutdown() }

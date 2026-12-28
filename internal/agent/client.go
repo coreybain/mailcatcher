@@ -45,14 +45,19 @@ func newListener(raw string) (listener, error) {
 	if raw == "" {
 		raw = "http://127.0.0.1:1080"
 	}
+	return parseOrigin("MCATCH_URL", raw)
+}
+
+// parseOrigin never repeats the address in an error. It can hold a credential.
+func parseOrigin(name, raw string) (listener, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
-		return listener{}, errors.New("MCATCH_URL must be an HTTP or HTTPS origin without credentials")
+		return listener{}, fmt.Errorf("%s must be an HTTP or HTTPS origin without credentials", name)
 	}
 	local := loopback(u.Hostname())
 	if !local && u.Scheme != "https" {
-		return listener{}, errors.New("MCATCH_URL requires HTTPS outside loopback")
+		return listener{}, fmt.Errorf("%s requires HTTPS outside loopback", name)
 	}
 	return listener{base: u.Scheme + "://" + u.Host, local: local}, nil
 }

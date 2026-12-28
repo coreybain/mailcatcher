@@ -92,3 +92,27 @@ func TestNotificationSetupAndCheck(t *testing.T) {
 		t.Fatal("expected Apple and Android status")
 	}
 }
+
+func TestLinkUsesInstalledFleetAddress(t *testing.T) {
+	dir := t.TempDir()
+	for file, data := range map[string]string{"owner.token": "listener-test", "fleet.url": "https://fleet.example.org\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			URL, Name string
+			Webbuildr bool
+		}
+		if r.Method != "POST" || r.URL.Path != "/v1/listener/pair" || r.Header.Get("Authorization") != "Bearer listener-test" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.URL != "https://fleet.example.org" || !request.Webbuildr || request.Name != "Linux" {
+			t.Error("expected a local Webbuildr upload request")
+		}
+		_, _ = io.WriteString(w, `{"code":"018506","signIn":"https://login.example.org/signin/?request=abcdefgh12345678912345"}`)
+	}))
+	defer srv.Close()
+	if err := command("link", []string{"--name", "Linux", "--data-dir", dir, "--http", srv.Listener.Addr().String()}); err != nil {
+		t.Fatal(err)
+	}
+}

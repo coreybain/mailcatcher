@@ -24,11 +24,17 @@ func Main(args []string) int {
 
 func cli(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: mcatch run|list|wait|check|inspect|compare|tag|mcp")
+		fmt.Fprintln(errOut, "usage: mcatch run|list|wait|check|inspect|compare|tag|fix|mcp|agent-access")
 		return 2
 	}
 
 	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "fix":
+		return fixCLI(ctx, connection{}, args, out, errOut)
+	case "agent-access":
+		return agentAccess(args, out, errOut)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // The flag package echoes invalid values.
 	var o options
@@ -87,9 +93,12 @@ func cli(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		})
 		fs.BoolVar(&o.PlainText, "require-text", false, "Require a nonempty plain-text part")
 		fs.BoolVar(&o.HTTPSOnly, "https-only", false, "Require all links to be absolute HTTPS URLs")
+		fs.StringVar(&o.Attachment, "attachment", "", "Require an attachment whose name matches this pattern, like invoice-*.pdf")
+		fs.StringVar(&o.MaxSize, "max-size", "", "Largest encoded message size, like 60KB")
 	}
 	if cmd == "check" || cmd == "compare" || cmd == "inspect" {
 		fs.StringVar(&o.FailOn, "fail-on", "", "Fail on inspection findings at warning or error level")
+		fs.BoolVar(&o.Design, "design", false, "Count accessibility and privacy findings too")
 	}
 
 	parseErr := fs.Parse(args)
@@ -101,12 +110,15 @@ func cli(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	// An explicit empty filter should never silently select more messages.
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "subject", "experiment", "contains", "run", "fail-on":
+		case "subject", "experiment", "contains", "run", "fail-on", "attachment", "max-size":
 			if parseErr == nil && f.Value.String() == "" {
 				parseErr = errors.New("empty argument")
 			}
 		}
 	})
+	if parseErr == nil {
+		parseErr = o.checks.validate()
+	}
 	missingCommand := cmd == "run" && fs.NArg() == 0
 	invalidTags := cmd == "tag" && clear == (len(o.Tags) > 0)
 	if parseErr != nil || missingCommand || invalidTags || needsID && o.ID == "" {
@@ -247,6 +259,9 @@ func (rep report) print(w io.Writer) {
 		}
 		fmt.Fprintln(w)
 		fmt.Fprintf(w, "  %d passed, %d warnings, %d errors, %d unchecked\n", in.Passed, in.Warnings, in.Errors, in.Unchecked)
+		if in.Uncounted > 0 {
+			fmt.Fprintf(w, "  %d accessibility, privacy or staging link findings not counted, add --design to include them\n", in.Uncounted)
+		}
 		for _, f := range in.Findings {
 			if f.Severity != "passed" {
 				fmt.Fprintf(w, "  %s %s (%s)  %s %s\n", f.Severity, f.Rule, f.Location, f.Message, f.Fix)

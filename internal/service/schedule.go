@@ -81,8 +81,12 @@ func (c config) scheduleState() (present int, err error) {
 	if c.mac {
 		header = xml.Header + "<!-- " + updateMarker + " -->\n"
 	}
-	for _, def := range c.schedule() {
-		ok, err := managedFile(def.path, header)
+	return c.presentFiles(c.schedule(), header)
+}
+
+func (c config) presentFiles(defs []definition, header string) (present int, err error) {
+	for _, def := range defs {
+		ok, err := c.managedFile(def.path, header)
 		if err != nil {
 			return 0, err
 		}
@@ -95,6 +99,15 @@ func (c config) scheduleState() (present int, err error) {
 
 func (m manager) setSchedule(enable, dry bool, present int) error {
 	defs := m.schedule()
+	if m.mac {
+		m.unit += ".update"
+	}
+	return m.setJob(defs, enable, dry, present)
+}
+
+// setJob installs or removes a root job beside the service. The last file
+// starts it: the only launchd job, or the systemd timer or path unit.
+func (m manager) setJob(defs []definition, enable, dry bool, present int) error {
 	if !enable && present == 0 && !dry {
 		return nil
 	}
@@ -107,40 +120,37 @@ func (m manager) setSchedule(enable, dry bool, present int) error {
 			}
 		}
 	}
+	trigger := defs[len(defs)-1].path
 	if m.mac {
-		job := m
-		job.unit += ".update"
 		if dry || present > 0 {
-			if err := job.bootout(dry); err != nil {
+			if err := m.bootout(dry); err != nil {
 				return err
 			}
 		}
 		if enable {
-			if _, err := m.exec(launchctl, "enable", "system/"+job.unit); err != nil {
+			if _, err := m.exec(launchctl, "enable", "system/"+m.unit); err != nil {
 				return err
 			}
-			_, err := m.exec(launchctl, "bootstrap", "system", defs[0].path)
+			_, err := m.exec(launchctl, "bootstrap", "system", trigger)
 			return err
 		}
 	} else {
-		timer := filepath.Base(defs[1].path)
+		unit := filepath.Base(trigger)
 		if enable {
 			if _, err := m.exec(systemctl, "daemon-reload"); err != nil {
 				return err
 			}
-			_, err := m.exec(systemctl, "enable", "--now", timer)
+			_, err := m.exec(systemctl, "enable", "--now", unit)
 			return err
 		}
-		if dry || fileExists(defs[1].path) {
-			if _, err := m.exec(systemctl, "disable", "--now", timer); err != nil {
+		if dry || fileExists(trigger) {
+			if _, err := m.exec(systemctl, "disable", "--now", unit); err != nil {
 				return err
 			}
 		}
 	}
 	for _, def := range defs {
-		if dry {
-			fmt.Fprintln(m.out, "Remove", def.path)
-		} else if err := os.Remove(def.path); err != nil && !os.IsNotExist(err) {
+		if err := m.removeFile(def.path, dry); err != nil {
 			return err
 		}
 	}

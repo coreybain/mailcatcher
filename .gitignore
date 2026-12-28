@@ -24,3 +24,7 @@ google-services.json
 *.p12
 *.mobileprovision
 *.provisionprofile
+
+# Private Webbuildr sign-in and fleet defaults
+webbuildr-link.json
+fleet.url

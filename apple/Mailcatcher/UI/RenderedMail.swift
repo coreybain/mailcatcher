@@ -1,31 +1,20 @@
+#if os(iOS)
 import SwiftUI
 import WebKit
 
-#if os(macOS)
-typealias NativeWebView = NSViewRepresentable
-#else
-typealias NativeWebView = UIViewRepresentable
-#endif
-
-struct RenderedMail: NativeWebView {
+struct RenderedMail: UIViewRepresentable {
     let html: String
-    #if os(iOS)
+    var styles: MailStyles?
     var subject: String?
     var collapsed: Binding<Bool>?
     var scrollToTop = false
-    #else
-    var reader: MacReaderScroll?
-    #endif
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         var current: String?
-        #if os(iOS)
+        var styles: MailStyles?
         var collapsed: Binding<Bool>?
         var scrollToTop = false
-        #else
-        var reader: MacReaderScroll?
-        #endif
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard action.navigationType == .other, action.targetFrame?.isMainFrame == true,
@@ -34,7 +23,7 @@ struct RenderedMail: NativeWebView {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            if let current { webView.loadHTMLString(PreviewDocument.wrap(current), baseURL: nil) }
+            if let current { webView.loadHTMLString(PreviewDocument.wrap(current, styles), baseURL: nil) }
         }
     }
 
@@ -47,7 +36,6 @@ struct RenderedMail: NativeWebView {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
         let webView: WKWebView
-        #if os(iOS)
         if let subject {
             let reader = ReaderWebView(frame: .zero, configuration: config)
             reader.installSubject(subject)
@@ -57,34 +45,18 @@ struct RenderedMail: NativeWebView {
         } else {
             webView = WKWebView(frame: .zero, configuration: config)
         }
-        #else
-        context.coordinator.reader = reader
-        // Keep the single open reader drawn during popovers and split-view
-        // resizes, even if the Mac window is in the background.
-        if reader != nil { config.preferences.inactiveSchedulingPolicy = .none }
-        reader?.install(in: config, handler: context.coordinator)
-        webView = WKWebView(frame: .zero, configuration: config)
-        #endif
         webView.navigationDelegate = context.coordinator
         webView.allowsLinkPreview = false
         return webView
     }
 
     private func load(_ webView: WKWebView, context: Context) {
-        guard context.coordinator.current != html else { return }
+        guard context.coordinator.current != html || context.coordinator.styles != styles else { return }
         context.coordinator.current = html
-        webView.loadHTMLString(PreviewDocument.wrap(html), baseURL: nil)
+        context.coordinator.styles = styles
+        webView.loadHTMLString(PreviewDocument.wrap(html, styles), baseURL: nil)
     }
 
-    #if os(macOS)
-    func makeNSView(context: Context) -> WKWebView { makeView(context) }
-    func updateNSView(_ view: WKWebView, context: Context) {
-        if let reader {
-            context.coordinator.updateReader(reader, in: view, animated: !context.environment.accessibilityReduceMotion)
-        }
-        load(view, context: context)
-    }
-    #else
     func makeUIView(context: Context) -> WKWebView { makeView(context) }
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
@@ -95,10 +67,8 @@ struct RenderedMail: NativeWebView {
             (view as? ReaderWebView)?.revealSubject(animated: !context.environment.accessibilityReduceMotion)
         }
     }
-    #endif
 }
 
-#if os(iOS)
 extension RenderedMail.Coordinator: UIScrollViewDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         (webView as? ReaderWebView)?.revealSubject(animated: false)

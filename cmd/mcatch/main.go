@@ -34,6 +34,8 @@ const usage = `Mailcatcher
   mcatch version
   mcatch service install --name NAME [--mode listener|relay] [--auto-update] [--dry-run]
   mcatch service check|update|enable-updates|disable-updates [--mode listener|relay] [--dry-run]
+  mcatch service enable-management|disable-management [--dry-run]
+  mcatch link [--url FLEET] [--name NAME] [--data-dir DIR]
   mcatch pair --url https://relay.example.test [--name NAME]
   mcatch unpair [--data-dir DIR]
   mcatch status [--relay] [--https] [--tls-name HOST]
@@ -42,7 +44,8 @@ const usage = `Mailcatcher
   mcatch notifications init --url PROJECT_ORIGIN --project-id ID [--environment production] [--data-dir DIR]
   mcatch notifications check [--data-dir DIR]
   mcatch run --project PROJECT --name TEST -- COMMAND [ARG ...]
-  mcatch list|wait|inspect|check|compare|tag|mcp
+  mcatch list|wait|inspect|check|compare|tag|fix|mcp
+  mcatch agent-access enable|disable|status
 
 Use --data-dir DIR with the server and its local administration commands.
 Use 'mcatch COMMAND --help' for command options.
@@ -63,11 +66,11 @@ func run(args []string) int {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
-	case "run", "wait", "inspect", "list", "check", "compare", "tag", "mcp":
+	case "run", "wait", "inspect", "list", "check", "compare", "tag", "mcp", "fix", "agent-access":
 		return agent.Main(args)
 	case "service":
 		return service.Main(args[1:])
-	case "serve", "relay", "status", "devices", "pair", "unpair", "approve", "notifications":
+	case "serve", "relay", "status", "devices", "link", "pair", "unpair", "approve", "notifications":
 		if err := command(args[0], args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return 0
@@ -103,14 +106,14 @@ func command(cmd string, args []string) error {
 			fs.StringVar(&c.SMTP, "smtp", "127.0.0.1:1025", "loopback SMTP host:port")
 		}
 	} else {
-		if cmd != "pair" && cmd != "unpair" {
+		if cmd != "pair" && cmd != "link" && cmd != "unpair" {
 			fs.BoolVar(&https, "https", false, "use HTTPS on the local administration port")
 			fs.StringVar(&tlsName, "tls-name", "", "verify this TLS hostname when connecting to the local port (implies --https)")
 			fs.StringVar(&ca, "ca", "", "trusted private CA PEM for the local HTTPS connection (implies --https)")
 			fs.BoolVar(&c.Relay, "relay", c.Relay, "administer relay instead of listener")
 		}
 		switch cmd {
-		case "pair":
+		case "pair", "link":
 			fs.StringVar(&target, "url", "", "relay HTTPS origin")
 			fs.StringVar(&c.Name, "name", "", "workstation display name")
 		case "approve":
@@ -134,6 +137,9 @@ func command(cmd string, args []string) error {
 	if c.HTTP == "" {
 		c.HTTP = addr
 	}
+	if cmd == "link" && c.Dir == "" {
+		c.Dir = service.ListenerDirectory()
+	}
 	if c.Dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -146,6 +152,9 @@ func command(cmd string, args []string) error {
 	if start {
 		if c.Retention <= 0 {
 			return errors.New("retention must be positive")
+		}
+		if m := service.ListenerManagement(c.Dir); m != nil && !c.Relay {
+			c.Manage = m
 		}
 		s, err := server.Open(c)
 		if err != nil {
@@ -222,15 +231,31 @@ func command(cmd string, args []string) error {
 		}
 		fmt.Println("Stopped uploads. Local mail is retained. The listener will retire its grant when the relay is reachable.")
 		return nil
-	case "pair":
+	case "pair", "link":
+		if cmd == "link" && target == "" {
+			file, err := os.ReadFile(filepath.Join(c.Dir, "fleet.url"))
+			if err != nil {
+				return errors.New("copy the link command from a paired device or configure fleet.url in the listener directory")
+			}
+			target = strings.TrimSpace(string(file))
+		}
 		if target == "" {
 			return errors.New("--url is required")
 		}
-		var p struct{ Code string }
-		if err := call("POST", "listener/pair", map[string]string{"url": target, "name": c.Name}, &p); err != nil {
+		var p struct{ Code, SignIn string }
+		body := map[string]any{"url": target, "name": c.Name}
+		if cmd == "link" {
+			body["webbuildr"] = true
+		}
+		if err := call("POST", "listener/pair", body, &p); err != nil {
 			return err
 		}
-		fmt.Println("Approve code", p.Code, "on a trusted device within two minutes to sync retained mail.")
+		if cmd == "link" {
+			fmt.Println("Continue with Webbuildr on your Mac or phone:", p.SignIn)
+			fmt.Println("Check the name and code", p.Code, "before approving. This links retained mail for upload and expires in ten minutes.")
+		} else {
+			fmt.Println("Approve code", p.Code, "on a trusted device within two minutes to sync retained mail.")
+		}
 		return nil
 	case "approve":
 		var pending struct {

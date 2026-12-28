@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"mailcatcher/internal/update"
 )
@@ -18,6 +20,20 @@ type manager struct {
 	out       io.Writer
 	exec      command
 	automatic bool
+
+	progress func(progress) // set while answering a paired reader
+	notice   time.Duration  // how long the listener gets to report a restart
+}
+
+type progress struct {
+	state, from, to, detail string
+	percent                 int
+}
+
+func (m manager) tell(p progress) {
+	if m.progress != nil {
+		m.progress(p)
+	}
 }
 
 const (
@@ -38,7 +54,7 @@ func execute(path string, args ...string) (string, error) {
 
 func (m manager) apply(action string, dry bool) error {
 	installed := false
-	present := 0
+	present, managed := 0, 0
 	if !dry {
 		if action == "install" && m.automatic && !update.Configured() {
 			return update.ErrDisabled
@@ -52,7 +68,7 @@ func (m manager) apply(action string, dry bool) error {
 				return err
 			}
 		}
-		removing := action == "disable-updates" || action == "uninstall"
+		removing := action == "disable-updates" || action == "disable-management" || action == "uninstall"
 		for _, path := range []string{m.file, m.binary} {
 			if err := systemDir(filepath.Dir(path), action == "install"); err != nil && !(removing && os.IsNotExist(err)) {
 				return err
@@ -85,9 +101,13 @@ func (m manager) apply(action string, dry bool) error {
 		if err != nil {
 			return err
 		}
+		managed, err = m.managementState()
+		if err != nil {
+			return err
+		}
 		// A separate installed image may have a different repository,
 		// verification key or architecture. It takes its own lock.
-		if action == "check" || action == "update" || action == "enable-updates" {
+		if slices.Contains([]string{"check", "update", "enable-updates", "enable-management", answer}, action) {
 			external, err := m.externalCLI()
 			if err != nil {
 				return err
@@ -103,13 +123,10 @@ func (m manager) apply(action string, dry bool) error {
 	switch action {
 	case "status":
 		if !dry {
-			state := "off"
-			if present == len(m.schedule()) {
-				state = "configured"
-			} else if present > 0 {
-				state = "incomplete"
+			fmt.Fprintln(m.out, "Automatic updates:", jobState(present, len(m.schedule()), "configured"))
+			if m.mode == "listener" {
+				fmt.Fprintln(m.out, "Remote management:", jobState(managed, len(m.management()), "on"))
 			}
-			fmt.Fprintln(m.out, "Automatic updates:", state)
 		}
 		return m.status()
 	case "install":
@@ -126,21 +143,27 @@ func (m manager) apply(action string, dry bool) error {
 		if err := m.install(installed, dry); err != nil {
 			return err
 		}
-		if m.automatic {
-			return m.setSchedule(true, dry, present)
-		}
-		return nil
+		return m.keepJobs(dry, present, managed)
 	case "enable-updates", "disable-updates":
 		enable := action == "enable-updates"
 		if enable && !dry && !update.Configured() {
 			return update.ErrDisabled
 		}
 		return m.setSchedule(enable, dry, present)
+	case "enable-management", "disable-management":
+		return m.setManagement(action == "enable-management", dry, managed)
+	case answer:
+		return m.answerRequests(dry)
 	case "check", "update":
 		return m.updateService(action == "update", dry)
 	case "uninstall":
 		if err := m.setSchedule(false, dry, present); err != nil {
 			return err
+		}
+		if m.mode == "listener" {
+			if err := m.setManagement(false, dry, managed); err != nil {
+				return err
+			}
 		}
 		if !dry && !installed {
 			fmt.Fprintln(m.out, m.unit, "is not installed")
@@ -149,6 +172,31 @@ func (m manager) apply(action string, dry bool) error {
 		return m.uninstall(dry)
 	default:
 		return fmt.Errorf("unknown action %q", action)
+	}
+}
+
+// keepJobs leaves both choices as they were on a reinstall. A managed listener
+// gets this version's definition of the helper.
+func (m manager) keepJobs(dry bool, present, managed int) error {
+	if m.automatic {
+		if err := m.setSchedule(true, dry, present); err != nil {
+			return err
+		}
+	}
+	if managed == 0 {
+		return nil
+	}
+	return m.setManagement(true, dry, managed)
+}
+
+func jobState(present, expected int, on string) string {
+	switch present {
+	case 0:
+		return "off"
+	case expected:
+		return on
+	default:
+		return "incomplete"
 	}
 }
 

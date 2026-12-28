@@ -23,6 +23,8 @@ A debug build on an emulator fills in `http://10.0.2.2:1080` for a listener runn
 ## Read and test
 
 - The inbox refreshes while open. Filter the latest 100 captures by project, workstation, issues or several tags. A message must match every selected tag.
+- Project names, icons, colors and logos come from the shared settings. Mailcatcher picks a similar Android icon for each SF Symbol and keeps the default when it has no match. Tap **Archived** beside the projects to show archived ones. Their mail stays under **All projects**.
+- Saved mail has a bookmark and still expires with the server's retention window. Mail in Trash is hidden. Manage both, along with appearance and domain, recipient or keyword rules, in the Mac app.
 - Open **Devices** to check the last sync, pending count and number of messages that expired before the relay confirmed upload. Analytics flags partial history even after the pending count returns to zero.
 - Open a message to read it. Tap the status row or the information icon for checks, tags, SMTP and MIME details, attachments, template history and the original source. Saving a file uses Android’s document picker.
 - Under **Checks**, choose **Preview fixes** to simulate a missing plain-text part or local link replacements. The approximate size excludes changes to MIME boundaries and transfer encoding. The app never submits this preview as a capture.

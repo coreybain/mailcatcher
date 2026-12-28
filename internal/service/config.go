@@ -4,6 +4,7 @@ package service
 import (
 	"encoding/xml"
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -13,6 +14,7 @@ type config struct {
 	smtp, http         string
 	unit, file         string
 	binary, data, user string
+	root               int // the user ID that must own system files, always 0
 }
 
 func configuration(platform, mode, name string) config {
@@ -108,3 +110,6 @@ func (c config) launchd() string {
 </plist>
 `, c.unit, c.user, c.user, args.String())
 }
+
+// ListenerDirectory is the persistent state path used by the boot service.
+func ListenerDirectory() string { return configuration(runtime.GOOS, "listener", "").data }
